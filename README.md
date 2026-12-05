@@ -55,7 +55,7 @@
 
 - 支持第三方组合包（bundle）的 **DeepSeek Harness**。宿主接口按 `0.2.2-rc.5` 核对，详见[兼容说明](docs/DEVELOPMENT.md#环境准备)。
 - 可使用豆包 **「工作」模式** 的账号。
-- 与插件运行在同一台电脑上的 **Chrome 或 Edge**，用于独立窗口登录和无界面签到。
+- 与插件运行在同一台电脑上的 **Chrome、Edge 或 Chromium**，用于独立窗口登录和无界面签到。
 
 ### 在 Harness 中安装
 
@@ -197,7 +197,7 @@ https://raw.githubusercontent.com/Jensen0925/dsh-doubao-dock/main/market-index.j
 <details>
 <summary>登录需要豆包 API Key 吗？可以在远程服务器上登录吗？</summary>
 
-本插件使用豆包「工作」账号的登录会话，不使用火山方舟 API Key。浏览器登录会在插件运行的机器上打开 Chrome / Edge，需要你操作该窗口；通过远程 Harness 页面访问，不会把登录窗口打开到访问者的电脑上。
+本插件使用豆包「工作」账号的登录会话，不使用火山方舟 API Key。浏览器登录会在插件运行的机器上打开 Chrome / Edge / Chromium，需要你操作该窗口；通过远程 Harness 页面访问，不会把登录窗口打开到访问者的电脑上。
 
 当前管理接口仅接受本机回环 Host。远程使用时需先通过 SSH 等方式转发宿主端口，再访问 `localhost` 或 `127.0.0.1`；直接以局域网 IP 或远程域名访问管理接口会被拒绝。
 

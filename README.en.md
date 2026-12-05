@@ -199,7 +199,7 @@ Check that the plugin is enabled, inspect Harness loading errors, and restart if
 <details>
 <summary>Do I need a Doubao API key? Can I sign in on a remote server?</summary>
 
-This plugin uses a Doubao Work login session, rather than a Volcengine Ark API key. Browser sign-in opens Chrome / Edge on the machine running the plugin, and you need to interact with that window. Accessing a remote Harness page does not open the sign-in window on the visitor's computer.
+This plugin uses a Doubao Work login session, rather than a Volcengine Ark API key. Browser sign-in opens Chrome / Edge / Chromium on the machine running the plugin, and you need to interact with that window. Accessing a remote Harness page does not open the sign-in window on the visitor's computer.
 
 Management endpoints currently accept only loopback Host headers. For remote use, forward the host port through SSH or an equivalent tunnel and access it through `localhost` or `127.0.0.1`. Direct access through a LAN address or remote domain is rejected.
 

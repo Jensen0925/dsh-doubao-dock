@@ -51,6 +51,19 @@ test('browser candidates use standard app executables and explicit overrides onl
   assert.ok(!browserCandidates('darwin', { DOUBAO_BROWSER_PATH: 'chrome --unsafe' }, '/fixture').includes('chrome --unsafe'))
 })
 
+test('macOS also offers Chromium, which drives the same CDP surface', () => {
+  const mac = browserCandidates('darwin', {}, '/fixture/home')
+  assert.ok(mac.includes('/Applications/Chromium.app/Contents/MacOS/Chromium'))
+  assert.ok(mac.includes('/fixture/home/Applications/Chromium.app/Contents/MacOS/Chromium'))
+  // Chrome and Edge keep their precedence so an explicit install is never demoted.
+  assert.ok(mac.indexOf('/Applications/Google Chrome.app/Contents/MacOS/Google Chrome') < mac.indexOf('/Applications/Chromium.app/Contents/MacOS/Chromium'))
+  assert.ok(mac.indexOf('/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge') < mac.indexOf('/Applications/Chromium.app/Contents/MacOS/Chromium'))
+  // Chromium stays a fallback: the explicit override still wins.
+  assert.equal(browserCandidates('darwin', { DOUBAO_BROWSER_PATH: '/opt/custom/chrome' }, '/fixture/home')[0], '/opt/custom/chrome')
+  // Non-macOS candidate lists are unchanged by the macOS-only addition.
+  assert.ok(!browserCandidates('linux', {}, '/fixture/home').includes('/Applications/Chromium.app/Contents/MacOS/Chromium'))
+})
+
 test('session verification uses the fixed account URL, own UA and Cookie without redirects', async () => {
   let calls = 0
   const identity = await verifySession(secret, { fetch: async (url, init) => {

@@ -269,7 +269,17 @@ function safeMessage(error: unknown): string { return error instanceof AuthError
 
 export function browserCandidates(platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env, home = homedir()): string[] {
   const explicit = env.DOUBAO_BROWSER_PATH && (platform === 'win32' ? win32.isAbsolute(env.DOUBAO_BROWSER_PATH) : isAbsolute(env.DOUBAO_BROWSER_PATH)) ? [env.DOUBAO_BROWSER_PATH] : []
-  if (platform === 'darwin') return [...explicit, '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge', join(home, 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome'), join(home, 'Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge')]
+  if (platform === 'darwin') return [
+    ...explicit,
+    '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+    '/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge',
+    join(home, 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome'),
+    join(home, 'Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge'),
+    // Chromium is the same engine and speaks the same CDP surface this plugin
+    // drives, so it is a valid fallback where Chrome and Edge are absent.
+    '/Applications/Chromium.app/Contents/MacOS/Chromium',
+    join(home, 'Applications/Chromium.app/Contents/MacOS/Chromium'),
+  ]
   if (platform === 'win32') {
     const roots = [env.LOCALAPPDATA, env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramW6432, 'C:\\Program Files', 'C:\\Program Files (x86)'].filter((v): v is string => Boolean(v))
     return [...new Set([...explicit, ...roots.flatMap(root => [win32.join(root, 'Google/Chrome/Application/chrome.exe'), win32.join(root, 'Microsoft/Edge/Application/msedge.exe')])])]
@@ -332,7 +342,7 @@ export class CdpConnection {
 /** Native launcher is called only by an explicit login action, never at module load. */
 export async function launchLoginBrowser(options: { directory: string; signal: AbortSignal }): Promise<LoginBrowser> {
   const executable = browserCandidates().find(path => existsSync(path))
-  if (!executable) throw new AuthError('未找到 Chrome 或 Edge。请安装其中一个浏览器，或通过 DOUBAO_BROWSER_PATH 指定浏览器。', 'BROWSER_NOT_FOUND')
+  if (!executable) throw new AuthError('未找到 Chrome、Edge 或 Chromium。请安装其中一个浏览器，或通过 DOUBAO_BROWSER_PATH 指定浏览器。', 'BROWSER_NOT_FOUND')
   options.signal.throwIfAborted()
   mkdirSync(options.directory, { recursive: true, mode: 0o700 })
   const profile = mkdtempSync(join(options.directory, 'login-browser-'))

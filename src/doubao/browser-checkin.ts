@@ -67,11 +67,11 @@ async function abortable<T>(operation: Promise<T>, signal: AbortSignal): Promise
   })
 }
 
-/** Starts only an owned, headless Chrome/Edge process, with its own loopback CDP port. */
+/** Starts only an owned, headless Chrome/Edge/Chromium process, with its own loopback CDP port. */
 export async function launchCheckinBrowser(options: { directory: string; signal: AbortSignal }): Promise<CheckinBrowserRuntime> {
   options.signal.throwIfAborted()
   const executable = browserCandidates().find(path => existsSync(path))
-  if (!executable) throw fail('BROWSER_NOT_FOUND', '未找到 Chrome 或 Edge，请安装浏览器后再签到。', 400)
+  if (!executable) throw fail('BROWSER_NOT_FOUND', '未找到 Chrome、Edge 或 Chromium，请安装浏览器后再签到。', 400)
   mkdirSync(options.directory, { recursive: true, mode: 0o700 })
   const profile = mkdtempSync(join(options.directory, 'checkin-browser-'))
   let child: ChildProcess | undefined, cdp: CdpConnection | undefined, exited = false
