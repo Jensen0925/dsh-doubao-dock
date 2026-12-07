@@ -94,6 +94,8 @@ export interface ServiceOptions {
   projectId?:string
   /** Used when projectId is empty: lookup by exact name, creating it on first use. */
   projectName?:string
+  /** Settings panel palette: auto follows host/system, light/dark explicitly override host aliases. */
+  theme?:'auto'|'light'|'dark'
 }
 export class DockService {
   readonly store:DockStore
@@ -302,28 +304,8 @@ export class DockService {
   }
   private assertLoginIdle(){if(this.disposed)throw new HttpError(409,'插件已停用，请重新启用后登录。','DISPOSED');if(this.accountImportPending)throw new HttpError(409,'账号导入进行中，请稍后再试。','IMPORT_BUSY');if(['starting','waiting'].includes(this.login.status().state))throw new HttpError(409,'请先完成或取消当前登录。','LOGIN_BUSY')}
   private notify(){if(this.disposed)return;try{this.options.onModelsUpdated?.()}catch{/* The persisted catalog remains authoritative. */}}
-  private accountRequests(accounts:Account[]):Record<string,AccountRequestStatus>{
-    const entries:Array<[string,AccountRequestStatus]>=[]
-    for(const account of accounts){
-      const scheduler=getAccountScheduler(account.id),pause=scheduler.pauseReason
-      const barrier=this.store.requestBarrier(account)
-      // An intent can belong to a healthy generation still running. Startup
-      // reconciliation converts abandoned intents to a barrier in bindScheduler.
-      const rawCode=pause?(pause as{code?:string}).code:barrier?.code
-      const retryAt=scheduler.retryAt
-      if(pause||rawCode){
-        const code:AccountRequestStatus['code']=rawCode==='GENERATION_UNCONFIRMED'||rawCode==='RISK_CHALLENGE'||rawCode==='REQUEST_RESTRICTED'?rawCode:'REQUEST_PAUSED'
-        const message=code==='GENERATION_UNCONFIRMED'?'上一笔生成结果尚未确认，本地已暂停新请求。请先在官方客户端核对生成已结束，再打开验证页面重新核验。'
-          :code==='RISK_CHALLENGE'?'此前请求未通过安全校验，本地已暂停后续请求。请核对官方页面状态，完成实际出现的验证后重新核验账号。'
-          :code==='REQUEST_RESTRICTED'?'此前请求被豆包限制，具体原因尚未确认，本地已暂停后续请求。请核对官方页面状态后重新核验账号。'
-          :'账号请求已在本地暂停，请核对官方页面状态后重新核验账号。'
-        entries.push([account.id,{state:'paused',code,message,...(retryAt?{retryAt:new Date(retryAt).toISOString()}:{})}])
-      }else if(retryAt)entries.push([account.id,{state:'cooldown',code:'REQUEST_COOLDOWN',message:'账号请求正在本地冷却，到期后可手动重试；插件不会自动重放原请求。',retryAt:new Date(retryAt).toISOString()}])
-    }
-    return Object.fromEntries(entries)
-  }
-  state(){const s=this.store.snapshot('accounts','activeAccountId','autoSwitch','accountPoolIds','models','modelRevision','activities','quota','autoCheckin'),recovery=this.store.credentialRecovery();return{ok:true,version:VERSION,provider:'doubao',accounts:this.store.publicAccounts(),accountRequests:this.accountRequests(s.accounts),accountVersions:Object.fromEntries(s.accounts.map(account=>[account.id,accountSessionVersion(account)])),accountCheckingIds:[...this.accountCheckPending.keys()],activeAccountId:s.activeAccountId,autoSwitch:s.autoSwitch&&this.accountSwitchingSupported,accountSwitchSupported:this.accountSwitchingSupported,...(!this.accountSwitchingSupported?{accountSwitchUnsupportedReason:ACCOUNT_SWITCH_UNSUPPORTED_REASON}:{}),accountPoolIds:s.accountPoolIds,lastAccountSwitch:this.accountPool.lastSwitch,models:s.models,modelRevision:s.modelRevision,activities:s.activities,quotas:s.quota,checkinEnabled:this.checkinEnabled,autoCheckin:s.autoCheckin,checkinTimezone:CHECKIN_TIMEZONE,configDir:this.store.directory,login:this.login.status(),...(recovery?{credentialRecovery:recovery}:{}),...(this.options.preview?{preview:true}:{})}}
-  diagnostics(){const s=this.store.snapshot(),recovery=this.store.credentialRecovery(),requests=Object.values(this.accountRequests(s.accounts));return{ok:true,report:{plugin:'dsh-doubao-dock',version:VERSION,provider:'doubao',connection:'doubao-work-session',runtime:process.version,platform:process.platform,accountCount:s.accounts.length,pausedAccountCount:requests.filter(status=>status.state==='paused').length,coolingAccountCount:requests.filter(status=>Boolean(status.retryAt)).length,autoSwitch:s.autoSwitch&&this.accountSwitchingSupported,accountSwitchSupported:this.accountSwitchingSupported,...(!this.accountSwitchingSupported?{accountSwitchUnsupportedReason:ACCOUNT_SWITCH_UNSUPPORTED_REASON}:{}),accountPoolCount:s.accountPoolIds.length,credentialSource:this.getAccount()?'local-session':'none',modelCount:s.models.length,enabledModelCount:s.models.filter(m=>m.enabled).length,catalogSource:[...new Set(s.models.map(m=>m.source))],loginState:this.login.status().state,storage:process.platform==='win32'?'local-owner-only-file-dpapi':'local-owner-only-file-aes-gcm',...(recovery?{credentialRecovery:recovery}:{}),toolExecution:'harness-declared-tools-only',preview:Boolean(this.options.preview)}}}
+  state(){const s=this.store.snapshot('accounts','activeAccountId','autoSwitch','accountPoolIds','models','modelRevision','activities','quota','autoCheckin'),recovery=this.store.credentialRecovery();return{ok:true,version:VERSION,provider:'doubao',theme:this.options.theme??'auto',accounts:this.store.publicAccounts(),accountRequests:this.accountRequests(s.accounts),accountVersions:Object.fromEntries(s.accounts.map(account=>[account.id,accountSessionVersion(account)])),accountCheckingIds:[...this.accountCheckPending.keys()],activeAccountId:s.activeAccountId,autoSwitch:s.autoSwitch&&this.accountSwitchingSupported,accountSwitchSupported:this.accountSwitchingSupported,...(!this.accountSwitchingSupported?{accountSwitchUnsupportedReason:ACCOUNT_SWITCH_UNSUPPORTED_REASON}:{}),accountPoolIds:s.accountPoolIds,lastAccountSwitch:this.accountPool.lastSwitch,models:s.models,modelRevision:s.modelRevision,activities:s.activities,quotas:s.quota,checkinEnabled:this.checkinEnabled,autoCheckin:s.autoCheckin,checkinTimezone:CHECKIN_TIMEZONE,configDir:this.store.directory,login:this.login.status(),...(recovery?{credentialRecovery:recovery}:{}),...(this.options.preview?{preview:true}:{})}}
+    diagnostics(){const s=this.store.snapshot(),recovery=this.store.credentialRecovery(),requests=Object.values(this.accountRequests(s.accounts));return{ok:true,report:{plugin:'dsh-doubao-dock',version:VERSION,provider:'doubao',connection:'doubao-work-session',runtime:process.version,platform:process.platform,accountCount:s.accounts.length,pausedAccountCount:requests.filter(status=>status.state==='paused').length,coolingAccountCount:requests.filter(status=>Boolean(status.retryAt)).length,autoSwitch:s.autoSwitch&&this.accountSwitchingSupported,accountSwitchSupported:this.accountSwitchingSupported,...(!this.accountSwitchingSupported?{accountSwitchUnsupportedReason:ACCOUNT_SWITCH_UNSUPPORTED_REASON}:{}),accountPoolCount:s.accountPoolIds.length,credentialSource:this.getAccount()?'local-session':'none',modelCount:s.models.length,enabledModelCount:s.models.filter(m=>m.enabled).length,catalogSource:[...new Set(s.models.map(m=>m.source))],loginState:this.login.status().state,storage:process.platform==='win32'?'local-owner-only-file-dpapi':'local-owner-only-file-aes-gcm',...(recovery?{credentialRecovery:recovery}:{}),toolExecution:'harness-declared-tools-only',preview:Boolean(this.options.preview)}}}
   private exportAccounts(id:unknown):{ok:true;backup:AccountBackup}{
     if(this.disposed)throw new HttpError(409,'插件已停用。','DISPOSED')
     const snapshot=this.store.snapshot(),accountId=id===undefined?undefined:text(id,'账号 ID')

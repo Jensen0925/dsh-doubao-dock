@@ -81,6 +81,16 @@ try {
     }, { mode, legacy })
   }
 
+  async function setPluginTheme(mode) {
+    await page.evaluate((mode) => {
+      for (const selector of ['.dbd', '.dbd-chip', '.dbd-credit-pop']) {
+        const element = document.querySelector(selector)
+        if (mode === null) element.removeAttribute('data-dbd-theme')
+        else element.setAttribute('data-dbd-theme', mode)
+      }
+    }, mode)
+  }
+
   async function palette() {
     return page.evaluate((selectors) => Object.fromEntries(selectors.map((selector) => {
       const style = getComputedStyle(document.querySelector(selector))
@@ -89,6 +99,7 @@ try {
   }
 
   const baselines = {}
+  await setPluginTheme(null)
   for (const mode of ['light', 'dark']) {
     await setTheme(mode, mode)
     baselines[mode] = await palette()
@@ -105,6 +116,20 @@ try {
   assert.notDeepEqual(baselines.light, baselines.dark, '明暗主题必须有不同配色')
   checks.push('无宿主颜色变量时设置页、积分入口和 body portal 配色一致且对比度合格')
 
+  for (const mode of ['light', 'dark']) {
+    await setPluginTheme(mode)
+    for (const host of [null, 'light', 'dark']) {
+      for (const system of ['light', 'dark']) {
+        await setTheme(host, system)
+        assert.deepEqual(await palette(), baselines[mode], `插件主题=${mode}，宿主=${host ?? '无'}，系统=${system} 时必须忽略宿主配色`)
+        const schemes = await page.locator('.dbd input, .dbd select, .dbd-credit-pop').evaluateAll((elements) => elements.map((element) => getComputedStyle(element).colorScheme))
+        assert.ok(schemes.every((scheme) => scheme === mode), `插件主题=${mode} 时原生控件和浮层必须保持该 color-scheme`)
+      }
+    }
+  }
+  checks.push('显式插件主题覆盖宿主 data-theme 和系统 media，且同步原生控件 color-scheme')
+
+  await setPluginTheme(null)
   let cases = 0
   for (const mode of ['light', 'dark', 'auto', null]) {
     for (const system of ['light', 'dark']) {
@@ -147,17 +172,28 @@ try {
     style.setProperty('--dsw-alias-label-secondary', '#bada55')
     style.setProperty('--dsw-alias-border-l2', '#8192a3')
   })
+  await setPluginTheme(null)
   for (const mode of ['light', 'dark']) {
     await setTheme(mode, mode === 'light' ? 'dark' : 'light')
     const colors = await palette()
-    assert.equal(colors['.dbd input'].background, 'rgb(18, 52, 86)', '宿主背景别名应优先')
-    assert.equal(colors['.dbd-credit-pop'].background, 'rgb(37, 67, 33)', 'portal 应使用宿主浮层背景别名')
-    for (const selector of ['.dbd', '.dbd-chip', '.dbd-credit-pop', '.dbd-credit-manage']) assert.equal(colors[selector].color, 'rgb(249, 220, 178)', `${selector} 应使用宿主正文别名`)
-    assert.equal(colors['.dbd-credit-meta'].color, 'rgb(186, 218, 85)', '浮层次要文字应使用宿主别名')
-    assert.equal(colors['.dbd input'].border, 'rgb(129, 146, 163)', '表单边框应使用宿主别名')
+    assert.equal(colors['.dbd input'].background, 'rgb(18, 52, 86)', 'auto 模式宿主背景别名应优先')
+    assert.equal(colors['.dbd-credit-pop'].background, 'rgb(37, 67, 33)', 'auto 模式 portal 应使用宿主浮层背景别名')
+    for (const selector of ['.dbd', '.dbd-chip', '.dbd-credit-pop', '.dbd-credit-manage']) assert.equal(colors[selector].color, 'rgb(249, 220, 178)', `${selector} 在 auto 模式应使用宿主正文别名`)
+    assert.equal(colors['.dbd-credit-meta'].color, 'rgb(186, 218, 85)', 'auto 模式浮层次要文字应使用宿主别名')
+    assert.equal(colors['.dbd input'].border, 'rgb(129, 146, 163)', 'auto 模式表单边框应使用宿主别名')
     assert.equal(colors['.dbd-notice-warning'].background, baselines[mode]['.dbd-notice-warning'].background, '未提供的宿主颜色仍应按当前主题兜底')
   }
-  checks.push('部分宿主颜色别名优先，缺失颜色按当前主题兜底')
+  checks.push('auto 模式部分宿主颜色别名优先，缺失颜色按当前主题兜底')
+
+  for (const mode of ['light', 'dark']) {
+    await setPluginTheme(mode)
+    await setTheme(mode === 'light' ? 'dark' : 'light', mode === 'light' ? 'dark' : 'light')
+    const colors = await palette()
+    assert.notEqual(colors['.dbd input'].background, 'rgb(18, 52, 86)', `显式 ${mode} 不得继续使用宿主深色背景`)
+    assert.notEqual(colors['.dbd'].color, 'rgb(249, 220, 178)', `显式 ${mode} 不得继续使用宿主文字色`)
+    assert.equal(colors['.dbd input'].background, baselines[mode]['.dbd input'].background, `显式 ${mode} 必须使用固定插件配色`)
+  }
+  checks.push('显式插件主题完全忽略宿主颜色别名')
   assert.deepEqual(await hostState(), hostBefore, '整个主题切换过程不得污染宿主样式与插件变量作用域')
   assert.deepEqual(errors, [], '主题测试不得产生页面脚本错误')
   assert.deepEqual(requests, [], '主题测试必须完全离线')

@@ -30,6 +30,13 @@ test('login-account selection, free checks, quota, model discovery and billed te
  const publicData=JSON.stringify(service.state())+JSON.stringify(service.diagnostics());assert.ok(!publicData.includes('private-test-cookie'));assert.ok(!publicData.includes('Test Agent'));assert.ok(!JSON.stringify(service.diagnostics()).includes('u1'))
  await service.dispatch('POST','/activities/clear',{});assert.equal(store.snapshot().activities.length,0)
 })
+test('settings theme defaults to auto and preserves explicit light or dark', async t => {
+ const {store}=setup(t)
+ const service=new DockService({store,theme:'dark',checkinStatusBrowser:async()=>({status:'pending'})})
+ assert.equal(service.state().theme,'dark')
+ const auto=new DockService({store,checkinStatusBrowser:async()=>({status:'pending'})})
+ assert.equal(auto.state().theme,'auto')
+})
 test('invalid operations preserve settings and unknown model tests are blocked before upstream calls',async t=>{
  const{service}=setup(t)
  await assert.rejects(service.dispatch('POST','/models/test',{id:'unknown'}),/先保存/)
