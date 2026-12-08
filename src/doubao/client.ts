@@ -210,7 +210,7 @@ export interface DoubaoClientOptions {
   bridgePrepareTimeoutMs?: number
   bridgeTransport?: BridgeTransport
   /** @internal Test seam: explain an unavailable bridge without probing the real machine. */
-  bridgeDiagnosis?: () => Promise<BridgeDiagnosis | undefined>
+  bridgeDiagnosis?: (signal?: AbortSignal) => Promise<BridgeDiagnosis | undefined>
   desktopIdentityReader?: () => DesktopIdentity | undefined
   generationLifecycle?: WorkGenerationLifecycle
 }
@@ -254,7 +254,7 @@ export class DoubaoClient {
   private readonly autoRestartRunning?: boolean
   private readonly bridgePrepareTimeoutMs: number
   private readonly bridgeTransport?: BridgeTransport
-  private readonly bridgeDiagnosis?: () => Promise<BridgeDiagnosis | undefined>
+  private readonly bridgeDiagnosis?: (signal?: AbortSignal) => Promise<BridgeDiagnosis | undefined>
   /** True only when nothing was injected, so a probe cannot reach the real machine in a test. */
   private readonly canProbeBridge: boolean
   private readonly bridgeChatKeys = new WeakMap<Response, string>()
@@ -617,29 +617,29 @@ export class DoubaoClient {
     const life = this.lifecycle(parent, this.bridgePrepareTimeoutMs)
     const { signal } = life
     let onAbort: (() => void) | undefined
-    let ready: boolean
     try {
       signal.throwIfAborted()
       // Reject even when an injected or stalled transport ignores cancellation.
-      ready = await new Promise<boolean>((resolve, reject) => {
+      const ready = await new Promise<boolean>((resolve, reject) => {
         onAbort = (): void => reject(signal.reason)
         signal.addEventListener('abort', onAbort, { once: true })
         this.bridgeTransport!.ensure(this.bridgePort, { autoRestartRunning: this.autoRestartRunning, interactive: true, signal }).then(resolve, reject)
       })
       signal.throwIfAborted()
       this.assertCurrent()
+      if (!ready) throw await this.bridgeUnavailable(signal)
     } catch (error) {
       this.assertCurrent()
       if (parent?.aborted) throw new DOMException('请求已取消。', 'AbortError')
       if (life.timeout()) throw new DoubaoError(BRIDGE_PREPARE_TIMEOUT_MESSAGE, 'BRIDGE_RESTART_REQUIRED', 409, undefined, true)
       signal.throwIfAborted()
       if (error instanceof BridgeStartupError) throw new DoubaoError(error.message, error.code, 409, undefined, true)
+      if (error instanceof BridgeUnavailableError) throw error
       throw new DoubaoError('豆包签名桥准备失败，请检查官方客户端后重试。本轮未发送直连请求。', 'BRIDGE_UNAVAILABLE', 503, undefined, true)
     } finally {
       if (onAbort) signal.removeEventListener('abort', onAbort)
       life.stop()
     }
-    if (!ready) throw await this.bridgeUnavailable()
   }
 
   /**
@@ -649,10 +649,27 @@ export class DoubaoClient {
    * throws the right error — the user gets the generic sentence rather than a
    * second, unrelated failure replacing the first.
    */
-  private async bridgeUnavailable(): Promise<BridgeUnavailableError> {
+  private async bridgeUnavailable(signal: AbortSignal): Promise<BridgeUnavailableError> {
+    this.assertCurrent()
+    signal.throwIfAborted()
     if (!this.canProbeBridge) return new BridgeUnavailableError(undefined)
-    const bridgeState = await (this.bridgeDiagnosis ? this.bridgeDiagnosis() : diagnoseBridge(this.bridgePort)).catch(() => undefined)
-    return new BridgeUnavailableError(bridgeState)
+    let onAbort: (() => void) | undefined
+    try {
+      // Keep diagnosis inside the caller's lifecycle, even if an injected probe
+      // ignores its signal or never settles. Diagnostic failure stays secondary.
+      const bridgeState = await new Promise<BridgeDiagnosis | undefined>((resolve, reject) => {
+        onAbort = (): void => reject(signal.reason)
+        signal.addEventListener('abort', onAbort, { once: true })
+        Promise.resolve().then(() => this.bridgeDiagnosis
+          ? this.bridgeDiagnosis(signal)
+          : diagnoseBridge(this.bridgePort, process.platform, process.env, { signal })).then(resolve, () => resolve(undefined))
+      })
+      this.assertCurrent()
+      signal.throwIfAborted()
+      return new BridgeUnavailableError(bridgeState)
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort)
+    }
   }
 
   private assertBridgeAdmission(signal: AbortSignal, bypassBlocked: boolean): void {
@@ -681,7 +698,7 @@ export class DoubaoClient {
     // Background queries only attach to an existing signer.
     const ready = await this.bridgeTransport!.available(this.bridgePort).catch(() => false)
     this.assertBridgeAdmission(signal, bypassBlocked)
-    if (!ready) throw await this.bridgeUnavailable()
+    if (!ready) throw await this.bridgeUnavailable(signal)
     const identityResponse = await this.verifyBridgeIdentity(signal)
     this.assertBridgeAdmission(signal, bypassBlocked)
     if (path === PATHS.identity) return identityResponse

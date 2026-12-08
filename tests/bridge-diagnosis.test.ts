@@ -15,11 +15,13 @@
  * unit test would also be a real defect, which is why injection is honoured.
  */
 import assert from 'node:assert/strict'
-import { test } from 'vitest'
+import { randomUUID } from 'node:crypto'
+import { test, vi } from 'vitest'
 import { BridgeUnavailableError, DoubaoClient, DoubaoError } from '../src/doubao/client.js'
-import { describeBridgeState, recordBridgeDiagnosis, lastBridgeDiagnosis, type BridgeDiagnosis, type BridgeTransport } from '../src/doubao/bridge.js'
+import { describeBridgeState, diagnoseBridge, recordBridgeDiagnosis, lastBridgeDiagnosis, type BridgeDiagnosis, type BridgeTransport } from '../src/doubao/bridge.js'
 import { publicError } from '../src/service.js'
 import type { ModelConfig } from '../src/types.js'
+import { getAccountScheduler, resetAccountScheduler, resumeAccountScheduler } from '../src/doubao/request-scheduler.js'
 
 const session = { cookie: 'sessionid=offline-bridge-diagnosis', userAgent: 'Offline', query: { aid: 'offline-app', device_id: 'offline-device' }, capturedAt: '2026-12-06' }
 const model: ModelConfig = { id: '9', modelItemKey: '9', name: 'Offline', enabled: true, mode: 'work', source: 'remote', contextWindow: 128000, maxTokens: 8192, images: false, reasoning: false, tools: false, thinking: 'disabled' }
@@ -87,12 +89,166 @@ test('the diagnosis is recorded for the diagnostics report', () => {
   assert.ok(last.at > 0 && last.at <= Date.now())
 })
 
+test('a diagnosis with an already cancelled caller preserves the last diagnostic result', async () => {
+  const controller = new AbortController()
+  controller.abort()
+  recordBridgeDiagnosis(state('ready', { port: 9444, targetFound: true }))
+  const last = lastBridgeDiagnosis()
+  const fetcher = vi.fn(async () => { throw new Error('cancelled diagnosis must not fetch') })
+  vi.stubGlobal('fetch', fetcher)
+  try {
+    const result = await diagnoseBridge(9222, process.platform, {}, { signal: controller.signal })
+    assert.equal(result.code, 'probe-failed', 'cancellation must retain the non-rejecting API contract')
+    assert.equal(lastBridgeDiagnosis(), last)
+    assert.equal(fetcher.mock.calls.length, 0)
+  } finally { vi.unstubAllGlobals() }
+})
+
+test('an older cancelled diagnosis cannot overwrite a newer result when its pending probe settles', async () => {
+  const controller = new AbortController()
+  let fetchStarted!: () => void, finishFetch!: (response: Response) => void
+  const started = new Promise<void>(resolve => { fetchStarted = resolve })
+  const response = new Promise<Response>(resolve => { finishFetch = resolve })
+  const fetcher = vi.fn(async () => { fetchStarted(); return response })
+  vi.stubGlobal('fetch', fetcher)
+  const pending = diagnoseBridge(9222, process.platform, {}, { signal: controller.signal })
+  try {
+    await started
+    controller.abort()
+    recordBridgeDiagnosis(state('ready', { port: 9444, targetFound: true }))
+    const newer = lastBridgeDiagnosis()
+    // The old HTTP probe deliberately ignores cancellation and answers late.
+    finishFetch(Response.json([{ type: 'page', url: 'chrome://doubao-chat/' }]))
+    const result = await pending
+    assert.equal(result.code, 'probe-failed')
+    assert.equal(lastBridgeDiagnosis(), newer)
+    assert.equal(fetcher.mock.calls.length, 1)
+  } finally {
+    finishFetch(Response.json([]))
+    await pending
+    vi.unstubAllGlobals()
+  }
+})
+
+test('a completed uncancelled diagnosis still updates the last diagnostic result', async () => {
+  vi.stubGlobal('fetch', vi.fn(async () => Response.json([{ type: 'page', url: 'chrome://doubao-chat/' }])))
+  try {
+    const result = await diagnoseBridge(9444, process.platform, {})
+    assert.equal(result.code, 'ready')
+    assert.equal(lastBridgeDiagnosis()?.state, result)
+  } finally { vi.unstubAllGlobals() }
+})
+
 test('an unavailable bridge without a diagnosis keeps the neutral sentence', async () => {
   const client = new DoubaoClient({ session, bridge: true, identity: { userId: 'u1' }, bridgeTransport: deadBridge() })
   await assert.rejects(drain(client.streamWorkChat('hello', { model, requestMode: 'chat' })),
     (error: unknown) => error instanceof DoubaoError
       && error.code === 'BRIDGE_UNAVAILABLE'
       && error.message === '豆包签名桥不可用，请先打开启用调试端口的官方客户端。本轮未发送直连请求。')
+})
+
+test.each(['foreground', 'background'] as const)('cancelling %s work interrupts a stalled diagnosis before it reports bridge failure', async mode => {
+  vi.useFakeTimers()
+  const accountId = randomUUID(), controller = new AbortController()
+  let diagnosisStarted!: () => void, finishDiagnosis!: (value: BridgeDiagnosis) => void
+  const started = new Promise<void>(resolve => { diagnosisStarted = resolve })
+  const diagnosis = new Promise<BridgeDiagnosis>(resolve => { finishDiagnosis = resolve })
+  let probeSignal: AbortSignal | undefined, settled = false
+  const beforeDispatch = vi.fn(() => 'unused-operation'), settleGeneration = vi.fn()
+  const client = new DoubaoClient({
+    session, accountId, bridge: true, identity: { userId: 'u1' }, bridgeTransport: deadBridge(),
+    bridgeDiagnosis: signal => { probeSignal = signal; diagnosisStarted(); return diagnosis },
+    generationLifecycle: { beforeDispatch, settled: settleGeneration },
+  })
+  const pending = (mode === 'foreground'
+    ? drain(client.streamWorkChat('hello', { model, requestMode: 'chat', signal: controller.signal }))
+    : client.listProjects(controller.signal)).then(() => { settled = true; return undefined }, (error: unknown) => { settled = true; return error })
+  try {
+    await started
+    assert.equal(probeSignal?.aborted, false, 'the probe must share the live caller lifecycle')
+    controller.abort()
+    await vi.advanceTimersByTimeAsync(0)
+    assert.equal(settled, true, 'cancellation must not wait for the diagnostic probe')
+    assert.equal(probeSignal?.aborted, true)
+    const error = await pending
+    assert.ok(error instanceof Error)
+    assert.equal(error.name, 'AbortError')
+    assert.equal(beforeDispatch.mock.calls.length, 0)
+    assert.equal(settleGeneration.mock.calls.length, 0)
+    assert.equal(getAccountScheduler(accountId).pauseReason, undefined)
+  } finally {
+    finishDiagnosis(state('debug-port-off', { clientRunning: true }))
+    await pending
+    resetAccountScheduler(accountId)
+    vi.useRealTimers()
+  }
+})
+
+test.each(['foreground', 'background'] as const)('renewing the account during %s diagnosis preserves ACCOUNT_CHANGED without waiting for the probe', async mode => {
+  vi.useFakeTimers()
+  const accountId = randomUUID(), controller = new AbortController()
+  let diagnosisStarted!: () => void, finishDiagnosis!: (value: BridgeDiagnosis) => void
+  const started = new Promise<void>(resolve => { diagnosisStarted = resolve })
+  const diagnosis = new Promise<BridgeDiagnosis>(resolve => { finishDiagnosis = resolve })
+  let probeSignal: AbortSignal | undefined, settled = false
+  const client = new DoubaoClient({
+    session, accountId, bridge: true, identity: { userId: 'u1' }, bridgeTransport: deadBridge(),
+    bridgeDiagnosis: signal => { probeSignal = signal; diagnosisStarted(); return diagnosis },
+  })
+  const pending = (mode === 'foreground'
+    ? drain(client.streamWorkChat('hello', { model, requestMode: 'chat', signal: controller.signal }))
+    : client.listProjects(controller.signal)).then(() => { settled = true; return undefined }, (error: unknown) => { settled = true; return error })
+  try {
+    await started
+    resumeAccountScheduler(accountId)
+    await vi.advanceTimersByTimeAsync(0)
+    assert.equal(settled, true, 'an obsolete account must not wait for the diagnostic probe')
+    assert.equal(probeSignal?.aborted, true)
+    const error = await pending
+    assert.ok(error instanceof DoubaoError)
+    assert.equal(error.code, 'ACCOUNT_CHANGED')
+    assert.equal(getAccountScheduler(accountId).pauseReason, undefined)
+  } finally {
+    finishDiagnosis(state('debug-port-off', { clientRunning: true }))
+    await pending
+    resetAccountScheduler(accountId)
+    vi.useRealTimers()
+  }
+})
+
+test('a stalled diagnosis stays inside the foreground preparation deadline', async () => {
+  vi.useFakeTimers()
+  let diagnosisStarted!: () => void, finishDiagnosis!: (value: BridgeDiagnosis) => void
+  const started = new Promise<void>(resolve => { diagnosisStarted = resolve })
+  const diagnosis = new Promise<BridgeDiagnosis>(resolve => { finishDiagnosis = resolve })
+  const client = new DoubaoClient({
+    session, bridge: true, identity: { userId: 'u1' }, bridgeTransport: deadBridge(), bridgePrepareTimeoutMs: 40,
+    bridgeDiagnosis: () => { diagnosisStarted(); return diagnosis },
+  })
+  let settled = false
+  const pending = drain(client.streamWorkChat('hello', { model, requestMode: 'chat' })).then(() => { settled = true; return undefined }, (error: unknown) => { settled = true; return error })
+  try {
+    await started
+    await vi.advanceTimersByTimeAsync(40)
+    assert.equal(settled, true, 'the preparation deadline must still run during diagnosis')
+    const error = await pending
+    assert.ok(error instanceof DoubaoError)
+    assert.equal(error.code, 'BRIDGE_RESTART_REQUIRED')
+    assert.match(error.message, /签名桥准备超时/)
+  } finally {
+    finishDiagnosis(state('debug-port-off', { clientRunning: true }))
+    await pending
+    vi.useRealTimers()
+  }
+})
+
+test('a failed diagnostic probe preserves the neutral bridge-unavailable error', async () => {
+  const client = new DoubaoClient({
+    session, bridge: true, identity: { userId: 'u1' }, bridgeTransport: deadBridge(),
+    bridgeDiagnosis: async () => { throw new Error('private diagnostic failure') },
+  })
+  await assert.rejects(drain(client.streamWorkChat('hello', { model, requestMode: 'chat' })), (error: unknown) =>
+    error instanceof BridgeUnavailableError && error.bridgeState === undefined && error.code === 'BRIDGE_UNAVAILABLE')
 })
 
 test('diagnosis is a read: no start, quit or restart is reachable from it', async () => {
