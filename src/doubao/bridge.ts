@@ -101,6 +101,121 @@ export async function bridgeAvailable(port = DEFAULT_BRIDGE_PORT, signal?: Abort
   return Boolean(pickTarget(targets))
 }
 
+/* ------------------------------------------------------------------ *
+ * Bridge diagnosis
+ * ------------------------------------------------------------------ */
+
+/**
+ * Why "the bridge is unavailable" is not one condition.
+ *
+ * `bridgeAvailable` answers a single boolean, so every distinct cause reached
+ * the user as the same sentence — "打开启用调试端口的官方客户端后重试" — whether
+ * the client was not running at all, was running without a debug port, or had
+ * its port taken by some other program. None of those has the same fix, and the
+ * user cannot tell which one they are in: issue #13 turned into a round of
+ * "please send the error details" precisely because the plugin never had them.
+ *
+ * Everything here is PASSIVE on purpose. A background check (quota, check-in,
+ * account verification) must never start, quit or restart the official client;
+ * it may only look. The probes are therefore reads: one HTTP call to
+ * `/json/version`, one to `/json/list`, a process query, and — only when the
+ * client is not running, which is when a launch would be attempted — discovery.
+ */
+export type BridgeStateCode = 'ready' | 'client-not-running' | 'debug-port-off' | 'port-foreign' | 'probe-failed'
+
+export interface BridgeDiagnosis {
+  port: number
+  /** `/json/version` answered: something Chromium-like holds the port. */
+  portOpen: boolean
+  /** A `doubao-chat` page is there, so signing is possible. */
+  targetFound: boolean
+  /** `undefined` when the process probe itself could not answer. */
+  clientRunning: boolean | undefined
+  /** `undefined` when it was not probed (client running) or could not answer. */
+  clientFound: boolean | undefined
+  code: BridgeStateCode
+}
+
+/** Total wall clock a failure path may spend explaining itself. */
+const BRIDGE_DIAGNOSIS_BUDGET_MS = 3000
+/** Discovery is the expensive probe; never let it eat the whole budget. */
+const BRIDGE_DISCOVERY_BUDGET_MS = 1200
+
+let lastDiagnosis: { at: number; state: BridgeDiagnosis } | undefined
+
+/** The most recent diagnosis, for the settings panel's 诊断 tab. */
+export function lastBridgeDiagnosis(): { at: number; state: BridgeDiagnosis } | undefined {
+  return lastDiagnosis
+}
+
+export function recordBridgeDiagnosis(state: BridgeDiagnosis): void {
+  lastDiagnosis = { at: Date.now(), state }
+}
+
+/** One sentence a user can act on, per cause. */
+export function describeBridgeState(state: BridgeDiagnosis): string {
+  const port = `127.0.0.1:${state.port}`
+  switch (state.code) {
+    case 'ready':
+      return '签名桥连接正常。'
+    case 'client-not-running':
+      return state.clientFound === false
+        ? `官方客户端没有运行，且没有找到可启动的豆包程序。请先手动打开豆包，或在设置里指定客户端路径（DOUBAO_DOCK_CLIENT_PATH）。`
+        : `官方客户端没有运行。额度、签到和账号核验不会自动启动豆包；在豆包卡片里发起一次对话，或在确认后重启客户端即可。`
+    case 'debug-port-off':
+      return `豆包正在运行，但没有在 ${port} 上开启调试端口。调试端口只能在启动时开启；在卡片里发起一次对话时会询问是否退出并重启豆包（可在设置里允许自动重启）。`
+    case 'port-foreign':
+      return `${port} 已被其他程序占用，或豆包页面尚未加载完成。请关闭占用该端口的程序；若端口确实属于豆包，请重新打开豆包的工作页面后重试。`
+    default:
+      return `无法确认签名桥状态：端口与进程探测都没有返回结果。请确认本机允许访问 ${port}，并在诊断页查看最近一次结果。`
+  }
+}
+
+/**
+ * Explain the bridge's state without changing it.
+ *
+ * Never rejects: a probe that fails is itself a diagnosis (`probe-failed`),
+ * because the caller is already on an error path and a second exception there
+ * would replace the real failure with a diagnostic one.
+ */
+export async function diagnoseBridge(
+  port = DEFAULT_BRIDGE_PORT,
+  platform = process.platform,
+  env = process.env,
+  options: { signal?: AbortSignal; budgetMs?: number } = {},
+): Promise<BridgeDiagnosis> {
+  const budget = options.budgetMs ?? BRIDGE_DIAGNOSIS_BUDGET_MS
+  const overall = AbortSignal.timeout(budget)
+  const signal = options.signal ? AbortSignal.any([options.signal, overall]) : overall
+  const base: BridgeDiagnosis = { port, portOpen: false, targetFound: false, clientRunning: undefined, clientFound: undefined, code: 'probe-failed' }
+  try {
+    base.targetFound = await bridgeAvailable(port, signal).catch(() => false)
+    if (base.targetFound) return remember({ ...base, code: 'ready' })
+    base.portOpen = await debugPortAvailable(port, signal).catch(() => false)
+    // `clientRunning` RESOLVES with the answer and only rejects when the probe
+    // itself could not run, so the two outcomes must stay separate: a rejection
+    // is "unknown", not "not running".
+    base.clientRunning = await clientRunning(platform, signal).then((running) => running).catch(() => undefined)
+    // A port that answers without a Doubao page is not the client's: the client
+    // always exposes one, so this is another program holding the number.
+    if (base.portOpen) return remember({ ...base, code: 'port-foreign' })
+    if (base.clientRunning === undefined) return remember({ ...base, code: 'probe-failed' })
+    if (base.clientRunning) return remember({ ...base, code: 'debug-port-off' })
+    // Only now is a launch a real possibility, so only now is discovery worth
+    // its cost: its answer is exactly "could a chat turn start the client?".
+    base.clientFound = await discoverClientExe(platform, env, AbortSignal.any([signal, AbortSignal.timeout(BRIDGE_DISCOVERY_BUDGET_MS)]))
+      .then((exe) => exe !== undefined).catch(() => undefined)
+    return remember({ ...base, code: 'client-not-running' })
+  } catch {
+    return remember({ ...base, code: 'probe-failed' })
+  }
+}
+
+function remember(state: BridgeDiagnosis): BridgeDiagnosis {
+  recordBridgeDiagnosis(state)
+  return state
+}
+
 export interface BridgeEnsureOptions {
   /** Only an explicit true (or the legacy environment opt-in) skips the dialog. */
   autoRestartRunning?: boolean
@@ -520,6 +635,37 @@ async function connect(port: number, signal?: AbortSignal, exclusive = false): P
   } catch (error) { release?.(); throw error }
 }
 
+/**
+ * Where a guarded request's credentials were observed.
+ *
+ * `request` is the ordinary case: the page's own fetch carries the cookie.
+ * `store` is the special-origin client surface, which cannot attach cookies at
+ * all, so the jar is read over CDP instead (issue #18's follow-up).
+ * `unbound` is the same page with a jar that holds no identity cookie: nothing
+ * can be pinned, and the binding falls back to the in-page guard's
+ * server-verified user ID — the level the released 0.6.0 already used there.
+ */
+export type BridgeCredentialBinding = 'request' | 'store' | 'unbound'
+
+/** What one paused request could prove about the account behind it. */
+type CredentialObservation =
+  | { kind: 'credential'; source: 'request'; cookie: string; fingerprint: string; authorization: string | undefined }
+  | { kind: 'credential'; source: 'store'; fingerprint: string; authorization: string | undefined }
+  | { kind: 'unbound'; authorization: string | undefined }
+  | { kind: 'refused' }
+
+let lastBinding: BridgeCredentialBinding | undefined
+
+/** The binding the most recent guarded operation used, for the 诊断 report. */
+export function lastCredentialBinding(): BridgeCredentialBinding | undefined {
+  return lastBinding
+}
+
+/** Test hook: forget the last binding. */
+export function resetCredentialBinding(): void {
+  lastBinding = undefined
+}
+
 /** Bind both HTTP requests to the credentials actually verified by the server.
  * The marker is removed before dispatch; only this operation's requests change.
  * HttpOnly cookies stay in memory and never enter page results or diagnostics.
@@ -529,11 +675,88 @@ async function guardPageCredentials(cdp: Cdp, url: string, token: string, requir
   const identity = new URL(PATHS.identity, 'https://www.doubao.com')
   let credentials: string | undefined, loginFingerprint: string | undefined, authorization: string | undefined
   let identitySeen = false, businessSeen = false, released = false, failure: Error | undefined
+  let binding: BridgeCredentialBinding | undefined
   const pending = new Set<string>()
   const loginCookies = (cookie: string): string | undefined => {
     const pairs = cookie.split(';').map(value => value.trim()).filter(value => /^(?:sessionid(?:_ss)?|sid_guard|sid_tt|uid_tt(?:_ss)?)=/i.test(value)).sort()
     if (!pairs.some(value => /^(?:sessionid(?:_ss)?|sid_guard|sid_tt)=/i.test(value))) return undefined
     return createHash('sha256').update(pairs.join(';')).digest('hex')
+  }
+  /**
+   * Fingerprint of the identity cookies the client's jar holds for doubao.com.
+   *
+   * `Network.getCookies` is answered by the browser, not by the page: verified
+   * against Chromium, a `chrome://` target's session still returns the origin's
+   * HttpOnly cookies even though a fetch from that page cannot attach them —
+   * exactly the environment in issue #18's follow-up, where the client's
+   * internal page signs requests below the renderer and sends no Cookie header.
+   *
+   * `sid_guard` is deliberately excluded here. It carries the session's expiry
+   * and is legitimately refreshed mid-turn; hashing it would turn a rotation
+   * into a false account mismatch while the account never changed. The
+   * request-carried fingerprint above keeps it, because there it is exact
+   * evidence rather than a derived one.
+   */
+  const storeFingerprint = async (): Promise<string | undefined> => {
+    try {
+      const result = await cdp.send('Network.getCookies', { urls: [`${identity.origin}/`] }, signal, 5_000)
+      const list = record(result)?.cookies
+      if (!Array.isArray(list)) return undefined
+      const pairs: string[] = []
+      for (const entry of list) {
+        const cookie = record(entry)
+        const name = typeof cookie?.name === 'string' ? cookie.name : undefined
+        const value = typeof cookie?.value === 'string' ? cookie.value : undefined
+        // A cookie name is a token; anything with a separator in it could forge
+        // the pair framing below.
+        if (name === undefined || value === undefined || name === '' || /[;=]/.test(name)) continue
+        pairs.push(`${name}=${value}`)
+      }
+      const chosen = pairs.filter(value => /^(?:sessionid(?:_ss)?|sid_tt|uid_tt(?:_ss)?)=/i.test(value)).sort()
+      if (!chosen.some(value => /^(?:sessionid(?:_ss)?|sid_tt)=/i.test(value))) return undefined
+      return createHash('sha256').update(chosen.join(';')).digest('hex')
+    } catch { return undefined }
+  }
+  /**
+   * Is the guarded page a special-origin client surface?
+   *
+   * Only such a page can be structurally unable to attach cookies: the renderer
+   * has no document.cookie for an https origin, and the network stack refuses to
+   * attach cookies for a special-scheme initiator. An `https://www.doubao.com`
+   * page that sends no cookie has had its credentials stripped instead, and that
+   * must keep stopping the dispatch.
+   *
+   * Checked once per operation. The in-page guard already restricts the page to
+   * `https://www.doubao.com` or a `doubao:`/`chrome:` `doubao-chat` surface, so
+   * reading only the scheme here cannot widen what an operation accepts.
+   */
+  let specialOrigin: Promise<boolean> | undefined
+  const specialOriginPage = (): Promise<boolean> => {
+    specialOrigin ??= cdp.send('Runtime.evaluate', {
+      expression: `(() => { try { return String(window.location.protocol) } catch (e) { return '' } })()`,
+      returnByValue: true,
+    }, signal, 5_000).then((result) => {
+      const value = record(record(result)?.result)?.value
+      return typeof value === 'string' && (value === 'chrome:' || value === 'doubao:')
+    }).catch(() => false)
+    return specialOrigin
+  }
+  /** Decide where this request's credentials come from, or refuse to dispatch. */
+  const observe = async (entries: Array<[string, string]>): Promise<CredentialObservation> => {
+    const cookie = entries.find(([name]) => name.toLowerCase() === 'cookie')?.[1]
+    const requestAuthorization = entries.find(([name]) => name.toLowerCase() === 'authorization')?.[1]
+    if (cookie !== undefined) {
+      if (cookie.length > 131_072 || /[\r\n]/.test(cookie)) return { kind: 'refused' }
+      const fingerprint = loginCookies(cookie)
+      if (fingerprint === undefined) return { kind: 'refused' }
+      return { kind: 'credential', source: 'request', cookie, fingerprint, authorization: requestAuthorization }
+    }
+    // No Cookie header at all: only a special-origin page can be structurally
+    // unable to send one.
+    if (!await specialOriginPage()) return { kind: 'refused' }
+    const fingerprint = await storeFingerprint()
+    if (fingerprint === undefined) return { kind: 'unbound', authorization: requestAuthorization }
+    return { kind: 'credential', source: 'store', fingerprint, authorization: requestAuthorization }
   }
   const off = cdp.on(message => {
     if (message.method !== 'Fetch.requestPaused') return
@@ -567,27 +790,50 @@ async function guardPageCredentials(cdp: Cdp, url: string, token: string, requir
         const isIdentity = marker === `${token}:identity`
         const expected = isIdentity ? identity : target
         if (actual.origin !== expected.origin || actual.pathname !== expected.pathname || (isIdentity && request?.method !== 'GET')) throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED')
-        const cookie = entries.find(([name]) => name.toLowerCase() === 'cookie')?.[1]
-        if (!cookie || cookie.length > 131_072 || /[\r\n]/.test(cookie)) throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED')
-        const fingerprint = loginCookies(cookie)
-        const requestAuthorization = entries.find(([name]) => name.toLowerCase() === 'authorization')?.[1]
-        if (!fingerprint) throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED')
+        const observation = await observe(entries)
+        if (observation.kind === 'refused') throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED')
+        const requestAuthorization = observation.authorization
         if (isIdentity) {
           if (identitySeen) throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED')
-          identitySeen = true; credentials = cookie; loginFingerprint = fingerprint; authorization = requestAuthorization
+          identitySeen = true
+          binding = observation.kind === 'unbound' ? 'unbound' : observation.source
+          // Only a request-carried cookie can be pinned onto the dispatch below;
+          // a store fingerprint has no header value to replay (see the header
+          // rewrite after this block).
+          credentials = observation.kind === 'credential' && observation.source === 'request' ? observation.cookie : undefined
+          loginFingerprint = observation.kind === 'credential' ? observation.fingerprint : undefined
+          authorization = requestAuthorization
+          lastBinding = binding
           // A hook that discards the operation marker must fail before the
           // renderer can dispatch business work after its identity response.
           await cdp.send('Runtime.evaluate', { expression: `window[${JSON.stringify(`__dshDoubaoCredential_${token}`)}] = true`, returnByValue: true }, signal)
         } else {
-          if (!identitySeen || !credentials || businessSeen) throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED')
-          if (fingerprint !== loginFingerprint || requestAuthorization !== authorization) throw new BridgeIdentityError('BRIDGE_ACCOUNT_MISMATCH')
+          if (!identitySeen || businessSeen) throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED')
+          // The business request must still ride the credentials the identity
+          // request proved. Two refusals are separated from a mismatch on
+          // purpose: credentials that vanished mid-operation are "identity not
+          // confirmed", credentials that changed are "another account".
+          const observed = observation.kind === 'credential' ? observation.fingerprint : undefined
+          if (loginFingerprint === undefined || observed === undefined) {
+            if (loginFingerprint !== observed) throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED')
+          } else if (observed !== loginFingerprint) throw new BridgeIdentityError('BRIDGE_ACCOUNT_MISMATCH')
+          if (requestAuthorization !== authorization) throw new BridgeIdentityError('BRIDGE_ACCOUNT_MISMATCH')
           businessSeen = true
         }
         // Explicit headers freeze the verified cookie even if the global jar
         // changes between this comparison and Fetch.continueRequest dispatch.
-        const headers = entries.filter(([name]) => ![CREDENTIAL_MARKER_HEADER, 'cookie', 'authorization'].includes(name.toLowerCase())).map(([name, value]) => ({ name, value }))
-        headers.push({ name: 'Cookie', value: credentials! })
-        if (authorization !== undefined) headers.push({ name: 'Authorization', value: authorization })
+        //
+        // A request that never carried a cookie is left alone instead: planting
+        // one on a special-origin page's request would change what the official
+        // hook sees, and that behaviour cannot be verified from here. The store
+        // fingerprint comparison above is what binds those requests instead.
+        const pinned = credentials !== undefined
+        const stripped = pinned ? [CREDENTIAL_MARKER_HEADER, 'cookie', 'authorization'] : [CREDENTIAL_MARKER_HEADER]
+        const headers = entries.filter(([name]) => !stripped.includes(name.toLowerCase())).map(([name, value]) => ({ name, value }))
+        if (pinned) {
+          headers.push({ name: 'Cookie', value: credentials! })
+          if (authorization !== undefined) headers.push({ name: 'Authorization', value: authorization })
+        }
         // Commit the caller's durable intent after all bridge preparation and
         // identity checks, but before the browser can release this request.
         if (!isIdentity) onDispatch?.()
@@ -610,6 +856,9 @@ async function guardPageCredentials(cdp: Cdp, url: string, token: string, requir
   })
   try {
     await cdp.send('Fetch.enable', { patterns: [...new Set([`${identity.origin}${identity.pathname}*`, `${target.origin}${target.pathname}*`])].map(urlPattern => ({ urlPattern, requestStage: 'Request' })) }, signal)
+    // A new operation reports its own binding: a stale one from the previous
+    // turn would describe a failure it has nothing to do with.
+    lastBinding = undefined
   } catch (error) { off(); throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED') }
   return {
     assertNoFailure() { if (failure) throw failure },
