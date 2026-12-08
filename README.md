@@ -86,7 +86,7 @@ https://github.com/Jensen0925/dsh-doubao-dock.git
 
 Git 安装会在本机编译。若宿主提示需要允许构建脚本，在对应 profile 中允许后重试。
 
-**离线安装**：从 [GitHub Releases](https://github.com/Jensen0925/dsh-doubao-dock/releases) 下载 `dsh-doubao-dock-0.7.0.tgz`，核对同次发布的 `SHA256SUMS`，再通过宿主支持的本地安装入口安装。
+**离线安装**：从 [GitHub Releases](https://github.com/Jensen0925/dsh-doubao-dock/releases) 下载 `dsh-doubao-dock-0.7.1.tgz`，核对同次发布的 `SHA256SUMS`，再通过宿主支持的本地安装入口安装。
 
 **自定义索引**：支持格式 1 自定义插件索引的 Harness 版本，可在「插件 → 发现」添加本项目维护的索引源：
 
