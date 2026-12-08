@@ -46,7 +46,9 @@ https://raw.githubusercontent.com/Jensen0925/dsh-doubao-dock/main/market-index.j
 
 ## 给维护者
 
-`dsh-doubao-dock@0.7.0` 准备发布，包含同账号验证恢复、请求结果持久屏障、模型配置并发保护、游标与文件容量边界、签到不确定结果保护，以及桥接流背压和取消清理。另含 Windows 自定义路径、Chrome 内部页身份及标题回显修复。npm、GitHub Release 与插件索引状态待发布流程确认；验证使用离线与模拟数据，未新增真实账号端到端测试。
+`dsh-doubao-dock@0.7.1` 准备发布，修复内部页凭据绑定、jar 读取后切号、未发送取消误登记意图及诊断取消边界，并包含设置页显式主题覆盖修复。原贡献归属与验证范围见[内部页签名桥验证记录](docs/bridge-internal-page-validation.md)。npm、GitHub Release 与插件索引状态待发布流程确认；尚未完成真实官方客户端内部页签名 SDK 验收。
+
+`dsh-doubao-dock@0.7.0` 已于 2026-12-08 发布到 npm 与 GitHub Releases，插件索引按 npm 的真实发布时间同步指向 0.7.0。包含同账号验证恢复、请求结果持久屏障、模型配置并发保护、游标与文件容量边界、签到不确定结果保护，以及桥接流背压和取消清理。另含 Windows 自定义路径、Chrome 内部页身份及标题回显修复；验证使用离线与模拟数据，未新增真实账号端到端测试。
 
 `dsh-doubao-dock@0.6.0` 已于 2026-12-07 发布到 npm 与 GitHub Releases，插件索引按 npm 的真实发布时间同步指向 0.6.0。正式发布工作流已通过 Node.js 22/24、Chrome 界面和 Harness 插件安装检查。
 
