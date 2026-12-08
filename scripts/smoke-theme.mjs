@@ -139,7 +139,7 @@ try {
   }
 
   const baselines = {}
-  await setPluginTheme(null)
+  await setPluginTheme('auto')
   for (const mode of ['light', 'dark']) {
     await setTheme(mode, mode)
     baselines[mode] = await palette()
@@ -155,6 +155,17 @@ try {
   assert.ok(luminance(baselines.dark['.dbd input'].background) < .1, '深色模式应采用深底色')
   assert.notDeepEqual(baselines.light, baselines.dark, '明暗主题必须有不同配色')
   checks.push('无宿主颜色变量时设置页、积分入口和 body portal 配色一致且对比度合格')
+
+  await setPluginTheme('auto')
+  for (const mode of ['light', 'dark']) {
+    await setTheme(mode, mode)
+    const colors = await palette()
+    assert.equal(colors['.dbd'].background, 'rgba(0, 0, 0, 0)', `auto + ${mode} 宿主时设置页必须保持透明`)
+    assert.equal(colors['.dbd-chip'].background, 'rgba(0, 0, 0, 0)', `auto + ${mode} 宿主时积分入口必须保持透明`)
+    assert.equal(colors['.dbd-chip-trigger'].background, 'rgba(0, 0, 0, 0)', `auto + ${mode} 宿主时积分按钮必须保持透明`)
+    assert.equal(colors['.dbd'].color, baselines[mode]['.dbd'].color, `auto + ${mode} 宿主时文字应跟随宿主配色`)
+  }
+  checks.push('auto 主题在明暗宿主下保持透明表面并跟随宿主配色')
 
   const explicitBaselines = {}
   for (const mode of ['light', 'dark']) {
@@ -243,10 +254,13 @@ try {
     style.setProperty('--dsw-alias-label-secondary', '#bada55')
     style.setProperty('--dsw-alias-border-l2', '#8192a3')
   })
-  await setPluginTheme(null)
+  await setPluginTheme('auto')
   for (const mode of ['light', 'dark']) {
     await setTheme(mode, mode === 'light' ? 'dark' : 'light')
     const colors = await palette()
+    assert.equal(colors['.dbd'].background, 'rgba(0, 0, 0, 0)', 'auto 模式有宿主颜色别名时设置页仍应透明')
+    assert.equal(colors['.dbd-chip'].background, 'rgba(0, 0, 0, 0)', 'auto 模式有宿主颜色别名时积分入口仍应透明')
+    assert.equal(colors['.dbd-chip-trigger'].background, 'rgba(0, 0, 0, 0)', 'auto 模式有宿主颜色别名时积分按钮仍应透明')
     assert.equal(colors['.dbd input'].background, 'rgb(18, 52, 86)', 'auto 模式宿主背景别名应优先')
     assert.equal(colors['.dbd-credit-pop'].background, 'rgb(37, 67, 33)', 'auto 模式 portal 应使用宿主浮层背景别名')
     for (const selector of ['.dbd', '.dbd-chip', '.dbd-credit-pop', '.dbd-credit-manage']) assert.equal(colors[selector].color, 'rgb(249, 220, 178)', `${selector} 在 auto 模式应使用宿主正文别名`)
