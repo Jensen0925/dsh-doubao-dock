@@ -1,28 +1,12 @@
-/**
- * Credential binding when the page cannot send a Cookie header.
- *
- * Issue #18's follow-up reported the regression precisely: 0.7.0 added
- * `guardPageCredentials`, which required every guarded request to carry a login
- * cookie, and the client's `chrome://doubao-chat` surface structurally cannot —
- * a special-origin renderer has no document.cookie for an https origin, and the
- * network stack refuses to attach cookies for a special-scheme initiator.
- *
- * Verified on a real Chromium before this fix: a `chrome://` page's fetch carries
- * no Cookie header at all, while `Network.getCookies` from that same CDP session
- * still returns the origin's HttpOnly cookies. So the fingerprint does not have
- * to come from a header that will never exist.
- *
- * What must stay true while relaxing that:
- *   - an https page that sends no cookie still stops the dispatch (stripping a
- *     credential is not the same as being unable to send one);
- *   - credentials that change between the identity request and the business
- *     request are still an account mismatch;
- *   - the plugin never invents a Cookie header for a request that had none.
+/** VM/CDP regression fixtures for the official internal page's missing Cookie.
+ * Both jar snapshots and request-carried credentials must be fixed at dispatch;
+ * a previously verified user ID never substitutes for a credential binding.
+ * These fixtures do not exercise the official client's native signing SDK.
  */
 import assert from 'node:assert/strict'
 import { createContext, runInContext } from 'node:vm'
 import { afterEach, test, vi } from 'vitest'
-import { BridgeIdentityError, bridgeJson, lastCredentialBinding, resetCredentialBinding } from '../src/doubao/bridge.js'
+import { BridgeIdentityError, bridgeJson, bridgeStream, lastCredentialBinding, resetCredentialBinding } from '../src/doubao/bridge.js'
 import { PATHS } from '../src/doubao/protocol.js'
 
 afterEach(() => { vi.unstubAllGlobals(); resetCredentialBinding() })
@@ -37,16 +21,17 @@ interface HarnessOptions {
   /** Which requests arrive without a Cookie header, the way the client page's do. */
   omitRequestCookie?: boolean | ((path: string) => boolean)
   /** Cookie pairs `Network.getCookies` answers with, per call. */
-  storeCookies?: (call: number) => Array<{ name: string; value: string }>
+  storeCookies?: (call: number) => unknown
   /** Runs the page's own fetch and resolves each dispatched request. */
   pageFetch: (url: string, init: RequestInit | undefined, headers: Record<string, string>) => Promise<Response>
 }
 
-/** A CDP socket that speaks just enough for the guarded JSON path. */
+/** A CDP socket that executes the real guarded JSON and stream page programs. */
 function harness(options: HarnessOptions) {
   const pageUrl = options.pageUrl ?? 'chrome://doubao-chat/chat?source=work'
   const sockets: Socket[] = []
   const wire: Array<{ url: string; headers: Record<string, string> }> = []
+  const storeUrls: unknown[] = []
   const pending = new Map<string, { url: string; init?: RequestInit; resolve: (response: Response) => void; reject: (error: Error) => void }>()
   let sequence = 0
   let interception = false
@@ -67,7 +52,7 @@ function harness(options: HarnessOptions) {
   }
 
   const context = createContext({
-    window: { location: new URL(pageUrl) },
+    window: { location: new URL(pageUrl) } as Record<string, unknown>,
     URL, fetch: networkFetch, AbortController, TextDecoder, TextEncoder, setTimeout, clearTimeout,
   })
 
@@ -87,8 +72,13 @@ function harness(options: HarnessOptions) {
       else if (request.method === 'Fetch.disable') { interception = false; queueMicrotask(() => reply({})) }
       else if (request.method === 'Network.getCookies') {
         const call = ++storeCalls
-        const cookies = options.storeCookies?.(call) ?? []
-        queueMicrotask(() => reply({ cookies }))
+        storeUrls.push(request.params.urls)
+        try {
+          const cookies = options.storeCookies ? options.storeCookies(call) : []
+          queueMicrotask(() => reply({ cookies }))
+        } catch {
+          queueMicrotask(() => this.emit({ id: request.id, error: { message: 'private CDP failure' } }))
+        }
       } else if (request.method === 'Fetch.continueRequest' || request.method === 'Fetch.failRequest') {
         const paused = pending.get(String(request.params.requestId))
         pending.delete(String(request.params.requestId))
@@ -103,6 +93,9 @@ function harness(options: HarnessOptions) {
           }
         }
         queueMicrotask(() => reply({}))
+      } else if (request.method === 'Runtime.addBinding') {
+        context.window[String(request.params.name)] = (payload: string) => this.emit({ method: 'Runtime.bindingCalled', params: { name: request.params.name, payload } })
+        queueMicrotask(() => reply({}))
       } else if (request.method === 'Runtime.evaluate') {
         const value = runInContext(String(request.params.expression), context)
         if (request.params.awaitPromise) void Promise.resolve(value).then(text => reply({ result: { value: text } }))
@@ -116,7 +109,7 @@ function harness(options: HarnessOptions) {
   vi.stubGlobal('fetch', async () => Response.json([
     { type: 'page', url: pageUrl, webSocketDebuggerUrl: 'ws://fixture/binding-page' },
   ]))
-  return { wire, storeReads: () => storeCalls }
+  return { wire, storeUrls, storeReads: () => storeCalls }
 }
 
 /** Answer identity then business, recording what the server actually saw. */
@@ -128,35 +121,132 @@ function responder(seen: string[], business = 'business-result') {
   }
 }
 
-test('a special-origin page with no Cookie header binds through the browser jar', async () => {
+async function dispatch(kind: 'json' | 'stream', signal?: AbortSignal, onDispatch?: () => void): Promise<unknown> {
+  const options = { url: businessUrl, body: '{}', port: 9222, expectedUserId, signal, onDispatch }
+  if (kind === 'json') return bridgeJson(options)
+  const chunks: string[] = []
+  for await (const chunk of bridgeStream(options)) chunks.push(chunk)
+  return chunks.join('')
+}
+
+const transports = ['json', 'stream'] as const
+
+test.each(transports)('%s pins a special-origin page jar snapshot to identity and business requests', async kind => {
   const seen: string[] = []
   const h = harness({
     omitRequestCookie: true,
-    storeCookies: () => [{ name: 'sessionid', value: 'jar-account' }, { name: 'sid_tt', value: 'jar-account' }],
+    storeCookies: () => [{ name: 'sessionid', value: 'jar-account' }, { name: 'sid_tt', value: 'jar-account' }, { name: 'opaque', value: 'full-snapshot' }],
     pageFetch: responder(seen),
   })
 
-  const result = await bridgeJson({ url: businessUrl, body: '{}', port: 9222, protocol: 'json', expectedUserId })
-  assert.deepEqual(result, { status: 200, text: 'business-result' })
+  const result = await dispatch(kind)
+  assert.deepEqual(result, kind === 'json' ? { status: 200, text: 'business-result' } : 'business-result')
   assert.deepEqual(seen, [PATHS.identity, PATHS.quota])
-  assert.equal(h.storeReads(), 2, 'one jar read per guarded request')
+  assert.equal(h.storeReads(), 2, 'one URL-scoped jar read per guarded request')
+  assert.deepEqual(h.storeUrls.map(value => new URL((value as string[])[0]).pathname), [PATHS.identity, PATHS.quota])
   assert.equal(lastCredentialBinding(), 'store')
 
-  // The jar fingerprint is what bound the two requests — the plugin must not
-  // invent the header it never saw.
   for (const entry of h.wire) {
-    assert.equal(entry.headers.Cookie, undefined, 'a request without a cookie must stay without one')
+    assert.equal(entry.headers.Cookie, 'sessionid=jar-account; sid_tt=jar-account; opaque=full-snapshot')
     assert.equal(entry.headers['x-dsh-doubao-credential-lease'], undefined, 'the private marker is always removed')
   }
   assert.equal(h.wire.at(-1)?.headers['content-type'], 'application/json', 'the rest of the headers must survive')
 })
 
-test('a jar holding no identity cookie falls back to the server-verified user id', async () => {
-  const seen: string[] = []
-  harness({ omitRequestCookie: true, storeCookies: () => [], pageFetch: responder(seen) })
-  const result = await bridgeJson({ url: businessUrl, body: '{}', port: 9222, protocol: 'json', expectedUserId })
-  assert.deepEqual(result, { status: 200, text: 'business-result' })
+const invalidStores = [
+  { label: 'empty jar', cookies: [] },
+  { label: 'non-login jar', cookies: [{ name: 'uid_tt', value: 'user-id-is-not-a-login' }] },
+  { label: 'empty login', cookies: [{ name: 'sessionid', value: '' }] },
+  { label: 'whitespace login', cookies: [{ name: 'sessionid', value: ' ' }] },
+  { label: 'malformed response', cookies: {} },
+  { label: 'missing cookie list', cookies: undefined },
+  { label: 'malformed entry', cookies: [null] },
+  { label: 'non-string value', cookies: [{ name: 'sessionid', value: 42 }] },
+  { label: 'cookie injection', cookies: [{ name: 'sessionid', value: 'a; sessionid=b' }] },
+  { label: 'header injection', cookies: [{ name: 'sessionid', value: 'a\r\nCookie: b' }] },
+  { label: 'invalid name', cookies: [{ name: 'bad name', value: 'a' }, { name: 'sessionid', value: 'a' }] },
+  { label: 'ambiguous login scopes', cookies: [{ name: 'sessionid', value: 'a', path: '/' }, { name: 'sessionid', value: 'b', path: '/passport' }] },
+  { label: 'oversized snapshot', cookies: [{ name: 'sessionid', value: 'a'.repeat(131_073) }] },
+  { label: 'CDP query failure', cookies: new Error('private cookie query failure') },
+]
+
+test.each(invalidStores.flatMap(value => transports.map(kind => ({ ...value, kind }))))(
+  '$kind refuses $label before any request is released', async ({ kind, cookies }) => {
+    const seen: string[] = []
+    harness({ omitRequestCookie: true, storeCookies: () => { if (cookies instanceof Error) throw cookies; return cookies }, pageFetch: responder(seen) })
+    await assert.rejects(dispatch(kind), { code: 'BRIDGE_IDENTITY_UNCONFIRMED' })
+    assert.deepEqual(seen, [], 'a prior user ID must never substitute for bound credentials')
+    assert.equal(lastCredentialBinding(), 'unbound')
+  },
+)
+
+test.each(transports.flatMap(kind => ['empty', 'malformed', 'cdp-failure'].map(failure => ({ kind, failure }))))('$kind blocks a $failure jar after identity without dispatching the switched account', async ({ kind, failure }) => {
+  let actualAccount = expectedUserId
+  const businessAccounts: string[] = []
+  const h = harness({
+    omitRequestCookie: true,
+    storeCookies: call => {
+      if (call === 1) return [{ name: 'sessionid', value: actualAccount }]
+      if (failure === 'cdp-failure') throw new Error('private CDP failure')
+      return failure === 'empty' ? [] : [{ name: 'sessionid', value: 42 }]
+    },
+    pageFetch: async url => {
+      if (new URL(url).pathname === PATHS.identity) {
+        const response = identityResponse(actualAccount)
+        actualAccount = 'different-account'
+        return response
+      }
+      businessAccounts.push(actualAccount)
+      return new Response('must not be sent')
+    },
+  })
+  await assert.rejects(dispatch(kind), { code: 'BRIDGE_IDENTITY_UNCONFIRMED' })
+  assert.deepEqual(businessAccounts, [])
+  assert.equal(h.wire.length, 1)
   assert.equal(lastCredentialBinding(), 'unbound')
+})
+
+test.each(transports)('%s pins the verified account when the jar switches after the business observation', async kind => {
+  let actualAccount = expectedUserId
+  const accounts: string[] = []
+  harness({
+    omitRequestCookie: true,
+    storeCookies: call => {
+      const snapshot = [{ name: 'sessionid', value: actualAccount }]
+      if (call === 2) actualAccount = 'different-account'
+      return snapshot
+    },
+    pageFetch: async (url, _init, headers) => {
+      // Emulate the server choosing the explicit request Cookie, and falling
+      // back to the official hook's current jar only when no header is pinned.
+      const account = headers.Cookie?.match(/sessionid=([^;]+)/)?.[1] ?? actualAccount
+      accounts.push(account)
+      return new URL(url).pathname === PATHS.identity ? identityResponse(account) : new Response('business-result')
+    },
+  })
+  await dispatch(kind)
+  assert.equal(actualAccount, 'different-account', 'switch happens before the actual wire release')
+  assert.deepEqual(accounts, [expectedUserId, expectedUserId])
+})
+
+test.each(transports)('%s fixes the identity request credentials before accepting its response', async kind => {
+  let actualAccount = expectedUserId
+  const accounts: string[] = []
+  harness({
+    omitRequestCookie: true,
+    storeCookies: call => {
+      const snapshot = [{ name: 'sessionid', value: actualAccount }]
+      if (call === 1) actualAccount = 'different-account'
+      return snapshot
+    },
+    pageFetch: async (url, _init, headers) => {
+      const account = headers.Cookie?.match(/sessionid=([^;]+)/)?.[1] ?? actualAccount
+      accounts.push(account)
+      return new URL(url).pathname === PATHS.identity ? identityResponse(account) : new Response('must not be sent')
+    },
+  })
+  await assert.rejects(dispatch(kind), { code: 'BRIDGE_ACCOUNT_MISMATCH' })
+  assert.deepEqual(accounts, [expectedUserId], 'identity uses A, then business is blocked on the B jar')
 })
 
 test('replacing the jar between the two requests is still an account mismatch', async () => {
@@ -212,4 +302,32 @@ test('the normal request-carried path is unchanged', async () => {
   assert.equal(lastCredentialBinding(), 'request')
   // The verified cookie is pinned onto the dispatch, as 0.7.0 already did.
   assert.equal(h.wire.at(-1)?.headers.Cookie, 'sessionid=binding-page-account; sid_tt=binding-page-account')
+})
+
+test.each(transports)('%s does not dispatch after cancellation during the business jar observation', async kind => {
+  const controller = new AbortController(), onDispatch = vi.fn()
+  const seen: string[] = []
+  harness({
+    omitRequestCookie: true,
+    storeCookies: call => {
+      if (call === 2) controller.abort()
+      return [{ name: 'sessionid', value: 'jar-account' }]
+    },
+    pageFetch: responder(seen),
+  })
+  await assert.rejects(dispatch(kind, controller.signal, onDispatch), { name: 'AbortError' })
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(seen, [PATHS.identity])
+  assert.equal(onDispatch.mock.calls.length, 0)
+})
+
+test('a request Cookie cannot silently become a store observation mid-operation', async () => {
+  const seen: string[] = []
+  harness({
+    omitRequestCookie: path => path !== PATHS.identity,
+    storeCookies: () => [{ name: 'sessionid', value: 'binding-page-account' }, { name: 'sid_tt', value: 'binding-page-account' }],
+    pageFetch: responder(seen),
+  })
+  await assert.rejects(dispatch('json'), { code: 'BRIDGE_IDENTITY_UNCONFIRMED' })
+  assert.deepEqual(seen, [PATHS.identity])
 })

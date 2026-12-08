@@ -190,7 +190,7 @@ export async function diagnoseBridge(
   const base: BridgeDiagnosis = { port, portOpen: false, targetFound: false, clientRunning: undefined, clientFound: undefined, code: 'probe-failed' }
   try {
     base.targetFound = await bridgeAvailable(port, signal).catch(() => false)
-    if (base.targetFound) return remember({ ...base, code: 'ready' })
+    if (base.targetFound) return remember({ ...base, code: 'ready' }, options.signal)
     base.portOpen = await debugPortAvailable(port, signal).catch(() => false)
     // `clientRunning` RESOLVES with the answer and only rejects when the probe
     // itself could not run, so the two outcomes must stay separate: a rejection
@@ -198,21 +198,23 @@ export async function diagnoseBridge(
     base.clientRunning = await clientRunning(platform, signal).then((running) => running).catch(() => undefined)
     // A port that answers without a Doubao page is not the client's: the client
     // always exposes one, so this is another program holding the number.
-    if (base.portOpen) return remember({ ...base, code: 'port-foreign' })
-    if (base.clientRunning === undefined) return remember({ ...base, code: 'probe-failed' })
-    if (base.clientRunning) return remember({ ...base, code: 'debug-port-off' })
+    if (base.portOpen) return remember({ ...base, code: 'port-foreign' }, options.signal)
+    if (base.clientRunning === undefined) return remember({ ...base, code: 'probe-failed' }, options.signal)
+    if (base.clientRunning) return remember({ ...base, code: 'debug-port-off' }, options.signal)
     // Only now is a launch a real possibility, so only now is discovery worth
     // its cost: its answer is exactly "could a chat turn start the client?".
     base.clientFound = await discoverClientExe(platform, env, AbortSignal.any([signal, AbortSignal.timeout(BRIDGE_DISCOVERY_BUDGET_MS)]))
       .then((exe) => exe !== undefined).catch(() => undefined)
-    return remember({ ...base, code: 'client-not-running' })
+    return remember({ ...base, code: 'client-not-running' }, options.signal)
   } catch {
-    return remember({ ...base, code: 'probe-failed' })
+    return remember({ ...base, code: 'probe-failed' }, options.signal)
   }
 }
 
-function remember(state: BridgeDiagnosis): BridgeDiagnosis {
-  recordBridgeDiagnosis(state)
+function remember(state: BridgeDiagnosis, callerSignal?: AbortSignal): BridgeDiagnosis {
+  // A cancelled caller no longer owns the diagnostics result. Its passive
+  // probes may settle later, but must not replace a newer account's diagnosis.
+  if (!callerSignal?.aborted) recordBridgeDiagnosis(state)
   return state
 }
 
@@ -639,19 +641,17 @@ async function connect(port: number, signal?: AbortSignal, exclusive = false): P
  * Where a guarded request's credentials were observed.
  *
  * `request` is the ordinary case: the page's own fetch carries the cookie.
- * `store` is the special-origin client surface, which cannot attach cookies at
- * all, so the jar is read over CDP instead (issue #18's follow-up).
- * `unbound` is the same page with a jar that holds no identity cookie: nothing
- * can be pinned, and the binding falls back to the in-page guard's
- * server-verified user ID — the level the released 0.6.0 already used there.
+ * `store` reads the same target's cookie jar over CDP for a special-origin page
+ * and pins that snapshot to both requests (PR #22 / issue #18's follow-up).
+ * `unbound` reports a failed binding attempt. No request is released without
+ * credentials that can be fixed at the network interception point.
  */
 export type BridgeCredentialBinding = 'request' | 'store' | 'unbound'
 
 /** What one paused request could prove about the account behind it. */
 type CredentialObservation =
-  | { kind: 'credential'; source: 'request'; cookie: string; fingerprint: string; authorization: string | undefined }
-  | { kind: 'credential'; source: 'store'; fingerprint: string; authorization: string | undefined }
-  | { kind: 'unbound'; authorization: string | undefined }
+  | { kind: 'credential'; source: 'request' | 'store'; cookie: string; fingerprint: string; authorization: string | undefined }
+  | { kind: 'unbound' }
   | { kind: 'refused' }
 
 let lastBinding: BridgeCredentialBinding | undefined
@@ -670,26 +670,23 @@ export function resetCredentialBinding(): void {
  * The marker is removed before dispatch; only this operation's requests change.
  * HttpOnly cookies stay in memory and never enter page results or diagnostics.
  */
-async function guardPageCredentials(cdp: Cdp, url: string, token: string, requireBusiness: boolean, signal?: AbortSignal, onDispatch?: () => void): Promise<{ assertNoFailure(): void; assertComplete(): void; close(): Promise<void> }> {
+async function guardPageCredentials(cdp: Cdp, url: string, token: string, requireBusiness: boolean, signal?: AbortSignal, onDispatch?: () => void): Promise<{ assertNoFailure(): void; assertComplete(): void; seal(): void; close(): Promise<void> }> {
   const target = new URL(url)
   const identity = new URL(PATHS.identity, 'https://www.doubao.com')
   let credentials: string | undefined, loginFingerprint: string | undefined, authorization: string | undefined
-  let identitySeen = false, businessSeen = false, released = false, failure: Error | undefined
+  let identitySeen = false, businessSeen = false, released = false, closed = false, failure: Error | undefined
   let binding: BridgeCredentialBinding | undefined
   const pending = new Set<string>()
-  const loginCookies = (cookie: string): string | undefined => {
-    const pairs = cookie.split(';').map(value => value.trim()).filter(value => /^(?:sessionid(?:_ss)?|sid_guard|sid_tt|uid_tt(?:_ss)?)=/i.test(value)).sort()
-    if (!pairs.some(value => /^(?:sessionid(?:_ss)?|sid_guard|sid_tt)=/i.test(value))) return undefined
+  const loginCookies = (cookie: string, source: 'request' | 'store' = 'request'): string | undefined => {
+    const pairs = cookie.split(';').map(value => value.trim()).filter(value => /^(?:sessionid(?:_ss)?|sid_guard|sid_tt|uid_tt(?:_ss)?)=/i.test(value))
+      .filter(value => source === 'request' || !/^sid_guard=/i.test(value)).sort()
+    if (!pairs.some(value => /^(?:sessionid(?:_ss)?|sid_guard|sid_tt)=\S+$/i.test(value))) return undefined
     return createHash('sha256').update(pairs.join(';')).digest('hex')
   }
   /**
-   * Fingerprint of the identity cookies the client's jar holds for doubao.com.
-   *
-   * `Network.getCookies` is answered by the browser, not by the page: verified
-   * against Chromium, a `chrome://` target's session still returns the origin's
-   * HttpOnly cookies even though a fetch from that page cannot attach them —
-   * exactly the environment in issue #18's follow-up, where the client's
-   * internal page signs requests below the renderer and sends no Cookie header.
+   * Read URL-scoped HttpOnly cookies from this target's browser context. Do not
+   * fall back to another profile / the default Storage context: its credentials
+   * need not belong to the page whose official hook signs this operation.
    *
    * `sid_guard` is deliberately excluded here. It carries the session's expiry
    * and is legitimately refreshed mid-turn; hashing it would turn a rotation
@@ -697,24 +694,32 @@ async function guardPageCredentials(cdp: Cdp, url: string, token: string, requir
    * request-carried fingerprint above keeps it, because there it is exact
    * evidence rather than a derived one.
    */
-  const storeFingerprint = async (): Promise<string | undefined> => {
+  const storeCredentials = async (requestUrl: string): Promise<{ cookie: string; fingerprint: string } | undefined> => {
     try {
-      const result = await cdp.send('Network.getCookies', { urls: [`${identity.origin}/`] }, signal, 5_000)
+      const result = await cdp.send('Network.getCookies', { urls: [requestUrl] }, signal, 5_000)
       const list = record(result)?.cookies
       if (!Array.isArray(list)) return undefined
       const pairs: string[] = []
+      const loginNames = new Set<string>()
       for (const entry of list) {
         const cookie = record(entry)
         const name = typeof cookie?.name === 'string' ? cookie.name : undefined
         const value = typeof cookie?.value === 'string' ? cookie.value : undefined
-        // A cookie name is a token; anything with a separator in it could forge
-        // the pair framing below.
-        if (name === undefined || value === undefined || name === '' || /[;=]/.test(name)) continue
+        // Reject malformed snapshots rather than dropping ambiguous credentials
+        // or allowing a jar value to inject a second cookie / HTTP header.
+        if (name === undefined || value === undefined || !/^[!#$%&'*+.^_`|~0-9a-z-]+$/i.test(name) || /[^\x20-\x7e]|;/.test(value)) return undefined
+        if (/^(?:sessionid(?:_ss)?|sid_guard|sid_tt|uid_tt(?:_ss)?)$/i.test(name)) {
+          // CDP does not promise Cookie-header ordering across domain / path /
+          // partition scopes. Never choose one of two same-name login cookies.
+          if (loginNames.has(name.toLowerCase())) return undefined
+          loginNames.add(name.toLowerCase())
+        }
         pairs.push(`${name}=${value}`)
       }
-      const chosen = pairs.filter(value => /^(?:sessionid(?:_ss)?|sid_tt|uid_tt(?:_ss)?)=/i.test(value)).sort()
-      if (!chosen.some(value => /^(?:sessionid(?:_ss)?|sid_tt)=/i.test(value))) return undefined
-      return createHash('sha256').update(chosen.join(';')).digest('hex')
+      const cookie = pairs.join('; ')
+      if (cookie.length > 131_072) return undefined
+      const fingerprint = loginCookies(cookie, 'store')
+      return fingerprint === undefined ? undefined : { cookie, fingerprint }
     } catch { return undefined }
   }
   /**
@@ -742,7 +747,7 @@ async function guardPageCredentials(cdp: Cdp, url: string, token: string, requir
     return specialOrigin
   }
   /** Decide where this request's credentials come from, or refuse to dispatch. */
-  const observe = async (entries: Array<[string, string]>): Promise<CredentialObservation> => {
+  const observe = async (entries: Array<[string, string]>, requestUrl: string): Promise<CredentialObservation> => {
     const cookie = entries.find(([name]) => name.toLowerCase() === 'cookie')?.[1]
     const requestAuthorization = entries.find(([name]) => name.toLowerCase() === 'authorization')?.[1]
     if (cookie !== undefined) {
@@ -754,11 +759,12 @@ async function guardPageCredentials(cdp: Cdp, url: string, token: string, requir
     // No Cookie header at all: only a special-origin page can be structurally
     // unable to send one.
     if (!await specialOriginPage()) return { kind: 'refused' }
-    const fingerprint = await storeFingerprint()
-    if (fingerprint === undefined) return { kind: 'unbound', authorization: requestAuthorization }
-    return { kind: 'credential', source: 'store', fingerprint, authorization: requestAuthorization }
+    const stored = await storeCredentials(requestUrl)
+    if (stored === undefined) return { kind: 'unbound' }
+    return { kind: 'credential', source: 'store', ...stored, authorization: requestAuthorization }
   }
   const off = cdp.on(message => {
+    if (message.method === '__closed') { closed = true; return }
     if (message.method !== 'Fetch.requestPaused') return
     const params = record(message.params), request = record(params?.request), rawHeaders = record(request?.headers)
     const requestId = typeof params?.requestId === 'string' ? params.requestId : undefined
@@ -790,18 +796,25 @@ async function guardPageCredentials(cdp: Cdp, url: string, token: string, requir
         const isIdentity = marker === `${token}:identity`
         const expected = isIdentity ? identity : target
         if (actual.origin !== expected.origin || actual.pathname !== expected.pathname || (isIdentity && request?.method !== 'GET')) throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED')
-        const observation = await observe(entries)
+        const observation = await observe(entries, actual.href)
+        // Even the request-header path yields a microtask here. Cancellation,
+        // cleanup or a concurrent protected request must win before intent is
+        // recorded or this paused request is released.
+        signal?.throwIfAborted()
+        if (failure) throw failure
+        if (closed || released || !pending.has(requestId)) throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED')
+        if (observation.kind === 'unbound') {
+          lastBinding = 'unbound'
+          throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED')
+        }
         if (observation.kind === 'refused') throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED')
         const requestAuthorization = observation.authorization
         if (isIdentity) {
           if (identitySeen) throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED')
           identitySeen = true
-          binding = observation.kind === 'unbound' ? 'unbound' : observation.source
-          // Only a request-carried cookie can be pinned onto the dispatch below;
-          // a store fingerprint has no header value to replay (see the header
-          // rewrite after this block).
-          credentials = observation.kind === 'credential' && observation.source === 'request' ? observation.cookie : undefined
-          loginFingerprint = observation.kind === 'credential' ? observation.fingerprint : undefined
+          binding = observation.source
+          credentials = observation.cookie
+          loginFingerprint = observation.fingerprint
           authorization = requestAuthorization
           lastBinding = binding
           // A hook that discards the operation marker must fail before the
@@ -813,29 +826,24 @@ async function guardPageCredentials(cdp: Cdp, url: string, token: string, requir
           // request proved. Two refusals are separated from a mismatch on
           // purpose: credentials that vanished mid-operation are "identity not
           // confirmed", credentials that changed are "another account".
-          const observed = observation.kind === 'credential' ? observation.fingerprint : undefined
-          if (loginFingerprint === undefined || observed === undefined) {
-            if (loginFingerprint !== observed) throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED')
-          } else if (observed !== loginFingerprint) throw new BridgeIdentityError('BRIDGE_ACCOUNT_MISMATCH')
+          if (observation.source !== binding || credentials === undefined || loginFingerprint === undefined) throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED')
+          if (observation.fingerprint !== loginFingerprint) throw new BridgeIdentityError('BRIDGE_ACCOUNT_MISMATCH')
           if (requestAuthorization !== authorization) throw new BridgeIdentityError('BRIDGE_ACCOUNT_MISMATCH')
           businessSeen = true
         }
         // Explicit headers freeze the verified cookie even if the global jar
         // changes between this comparison and Fetch.continueRequest dispatch.
-        //
-        // A request that never carried a cookie is left alone instead: planting
-        // one on a special-origin page's request would change what the official
-        // hook sees, and that behaviour cannot be verified from here. The store
-        // fingerprint comparison above is what binds those requests instead.
-        const pinned = credentials !== undefined
-        const stripped = pinned ? [CREDENTIAL_MARKER_HEADER, 'cookie', 'authorization'] : [CREDENTIAL_MARKER_HEADER]
+        // Store observations must pin the full snapshot too: comparing hashes
+        // alone leaves a read-then-switch window before actual network dispatch.
+        const stripped = [CREDENTIAL_MARKER_HEADER, 'cookie', 'authorization']
         const headers = entries.filter(([name]) => !stripped.includes(name.toLowerCase())).map(([name, value]) => ({ name, value }))
-        if (pinned) {
-          headers.push({ name: 'Cookie', value: credentials! })
-          if (authorization !== undefined) headers.push({ name: 'Authorization', value: authorization })
-        }
+        headers.push({ name: 'Cookie', value: credentials! })
+        if (authorization !== undefined) headers.push({ name: 'Authorization', value: authorization })
         // Commit the caller's durable intent after all bridge preparation and
         // identity checks, but before the browser can release this request.
+        signal?.throwIfAborted()
+        if (failure) throw failure
+        if (closed) throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED')
         if (!isIdentity) onDispatch?.()
         await cdp.send('Fetch.continueRequest', { requestId, headers }, signal)
         if (!isIdentity || !requireBusiness) {
@@ -861,12 +869,16 @@ async function guardPageCredentials(cdp: Cdp, url: string, token: string, requir
     lastBinding = undefined
   } catch (error) { off(); throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED') }
   return {
+    // Cleanup may await a renderer that has already timed out. Seal synchronously
+    // before that wait so a late cookie observation cannot register new intent.
+    seal() { closed = true },
     assertNoFailure() { if (failure) throw failure },
     assertComplete() {
       if (failure) throw failure
       if (!identitySeen || (requireBusiness && !businessSeen)) throw new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED')
     },
     async close() {
+      closed = true
       off()
       const cleanup = AbortSignal.timeout(1000)
       await Promise.all([...pending].map(requestId => cdp.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' }, cleanup).catch(() => {})))
@@ -1116,10 +1128,13 @@ async function* streamBridgeRequest({ url, body, port = DEFAULT_BRIDGE_PORT, sig
   let responseSeen = false
   let cleanupSent: Promise<void> | undefined
   let credentialGuard: Awaited<ReturnType<typeof guardPageCredentials>> | undefined
-  const cleanup = (): Promise<void> => cleanupSent ??= cleanupPageRequest(cdp, session, binding)
+  const cleanup = (): Promise<void> => {
+    credentialGuard?.seal()
+    return cleanupSent ??= cleanupPageRequest(cdp, session, binding)
+  }
   const wake = (): void => { const wake = notify; notify = undefined; wake?.() }
   const off = cdp.on(message => {
-    if (message.method === '__closed') { finished = true; failure ??= new Error('client page closed'); wake(); return }
+    if (message.method === '__closed') { credentialGuard?.seal(); finished = true; failure ??= new Error('client page closed'); wake(); return }
     if (finished || message.method !== 'Runtime.bindingCalled') return
     const params = record(message.params)
     if (params?.name !== binding) return
@@ -1128,7 +1143,7 @@ async function* streamBridgeRequest({ url, body, port = DEFAULT_BRIDGE_PORT, sig
     if (payload?.t === 'h' && !responseSeen && typeof payload.s === 'number' && Number.isInteger(payload.s) && payload.s >= 100 && payload.s <= 599 && typeof payload.c === 'string') {
       responseSeen = true
       try { onResponse?.({ status: payload.s, contentType: payload.c }) }
-      catch (error) { finished = true; failure = error instanceof Error ? error : new Error('client response handler failed'); wake() }
+      catch (error) { credentialGuard?.seal(); finished = true; failure = error instanceof Error ? error : new Error('client response handler failed'); wake() }
     }
     else if (payload?.t === 'c' && typeof payload.d === 'string' && payload.d) {
       const bytes = Buffer.byteLength(payload.d, 'utf8')
@@ -1142,8 +1157,9 @@ async function* streamBridgeRequest({ url, body, port = DEFAULT_BRIDGE_PORT, sig
       } else { queue.push({ text: payload.d, sequence, bytes }); queuedBytes += bytes; nextSequence++ }
       wake()
     }
-    else if (payload?.t === 'e') { finished = true; wake() }
+    else if (payload?.t === 'e') { credentialGuard?.seal(); finished = true; wake() }
     else if (payload?.t === 'x') {
+      credentialGuard?.seal()
       finished = true
       const code = identityErrorCode(payload.c)
       failure = code ? new BridgeIdentityError(code) : payload.c === 'BRIDGE_TIMEOUT' ? new BridgeTimeoutError() : new Error(String(payload.m ?? 'client request failed'))
@@ -1217,7 +1233,10 @@ export async function bridgeJson({ url, body, port = DEFAULT_BRIDGE_PORT, signal
   const session = `${SESSION_VAR}_${randomUUID().replaceAll('-', '')}`
   let cleanupSent: Promise<void> | undefined
   let credentialGuard: Awaited<ReturnType<typeof guardPageCredentials>> | undefined
-  const cleanup = (): Promise<void> => cleanupSent ??= cleanupPageRequest(cdp, session)
+  const cleanup = (): Promise<void> => {
+    credentialGuard?.seal()
+    return cleanupSent ??= cleanupPageRequest(cdp, session)
+  }
   const onAbort = (): void => { void cleanup() }
   signal?.addEventListener('abort', onAbort, { once: true })
   try {
