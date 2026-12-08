@@ -13,6 +13,7 @@ export const Config=z.object({
   autoRestartRunning:z.boolean().default(bridgeRestartAllowed()).description('豆包已运行但未开启调试端口时自动退出并重启（默认关闭，可能影响其他会话）'),
   projectId:z.string().default('').description('新建豆包会话归入的项目 ID（纯数字；留空表示不归档）'),
   projectName:z.string().default('').description('项目名称（项目 ID 为空时按名称查找，不存在则创建）'),
+  theme:z.union(['auto','light','dark']).default('auto').description('设置面板配色：auto 跟随宿主/系统，light 强制浅色，dark 强制深色'),
   allowedPluginTools:z.array(z.string()).default([]).description('额外开放给豆包的工具完整名称（默认隔离其他插件；仅放行本轮 Harness 已声明的同名工具，不支持通配符）'),
 })
 const envBoolean=(key:string,fallback:boolean):boolean=>{const value=process.env[key];return value===undefined?fallback:!/^(0|false|off|no)$/i.test(value.trim())}
@@ -38,11 +39,11 @@ interface WebContext {
   connection:{admit(req:IncomingMessage):{peer:HostPeer}|{rejection:401|403|503}}
   webServer:{register(route:{kind:'exact';path:string;auth:'required';handler:(req:IncomingMessage,res:ServerResponse,peer?:HostPeer)=>void|Promise<void>}):()=>void}
 }
-export function apply(ctx:HostContext,config:{enabled?:boolean;autoRestartRunning?:boolean;projectId?:string;projectName?:string;allowedPluginTools?:string[]}={}) {
+export function apply(ctx:HostContext,config:{enabled?:boolean;autoRestartRunning?:boolean;projectId?:string;projectName?:string;theme?:'auto'|'light'|'dark';allowedPluginTools?:string[]}={}) {
   if(config.enabled===false)return
   const conversations=new FileConversationStore()
   const clientOptions={desktopIdentity:envBoolean('DOUBAO_DOCK_DESKTOP_IDENTITY',true),bridge:envBoolean('DOUBAO_DOCK_SIGNED_BRIDGE',true),bridgePolicy:'strict' as const,bridgePort:envPort('DOUBAO_DOCK_BRIDGE_PORT',9222),autoRestartRunning:config.autoRestartRunning??bridgeRestartAllowed()}
-  const service=new DockService({clientOptions,projectId:config.projectId,projectName:config.projectName,onModelsUpdated:()=>{ctx.emit('llm/models-updated','doubao')}})
+  const service=new DockService({clientOptions,projectId:config.projectId,projectName:config.projectName,theme:config.theme,onModelsUpdated:()=>{ctx.emit('llm/models-updated','doubao')}})
   const adapter=createDoubaoAdapter({signal:service.signal,clientOptions,createClient:service.createGenerationClient,allowedPluginTools:config.allowedPluginTools,getAccount:service.getAccount,getModels:service.getModels,isAccountCurrent:service.isAccountCurrent,bindAccountPool:service.bindAccountPool,project:service.project,resolveProject:service.resolveProject,conversations,attachments:()=>ctx.get('attachments') as ReturnType<NonNullable<AdapterDeps['attachments']>>,onError:(error,account)=>{try{if(account)service.reportAccountError(account,error)}catch{/* Status persistence must not replace the original error. */}try{service.recordRequestError(error,account)}catch{/* Never replace a generation error with a logging error. */}}})
   const settingsNs=ctx.fiber?.entry?.options?.id || name
   ctx.effect(()=>ctx.llm.registerAdapter(['doubao'],adapter),'doubao: native adapter')

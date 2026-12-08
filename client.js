@@ -14,7 +14,7 @@ window.__ModuleLoader__.load({
     const CSS = `
 .dbd{container:dbd-settings / inline-size;min-width:0;color:var(--dbd-ink);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;width:100%;max-width:none;padding:32px 0 26px;box-sizing:border-box;margin:0 auto}
 /* Shared tokens include the credit portal, which is mounted directly under body.
-   Host aliases win; light-dark() supplies a consistent palette when aliases are absent. */
+   Host aliases win in auto mode; explicit plugin themes replace them below. */
 .dbd,.dbd-chip,.dbd-credit-pop{
   color-scheme:light dark;
   --dbd-bg:var(--dsw-alias-bg-base,light-dark(#fff,#1c1d21));
@@ -43,11 +43,41 @@ window.__ModuleLoader__.load({
   --dbd-shadow-credit:0 16px 42px #0003;
   --dbd-shadow-thumb:0 1px 3px #0002;
 }
-/* Explicit light/dark override the OS. auto (and an unset mode) follows the OS.
-   Legacy .dark only applies when no recognized data-theme mode is selected. */
+/* Explicit light/dark from the host override the OS. auto (and an unset mode)
+   follows the OS. Legacy .dark only applies without a recognized data-theme. */
 :root:not([data-theme="auto"],[data-theme="light"],[data-theme="dark"]) :is(.dark .dbd,.dark .dbd-chip,.dark .dbd-credit-pop){color-scheme:dark}
 :root[data-theme="light"] :is(.dbd,.dbd-chip,.dbd-credit-pop){color-scheme:light}
 :root[data-theme="dark"] :is(.dbd,.dbd-chip,.dbd-credit-pop){color-scheme:dark}
+/* The plugin's explicit theme is independent of host aliases and legacy .dark
+   rules, while auto keeps the host palette and transparent surfaces. The repeated
+   root selector ties legacy specificity and wins by appearing after host rules. */
+:root:root .dbd[data-dbd-theme="light"],:root:root .dbd-chip[data-dbd-theme="light"],:root:root .dbd-credit-pop[data-dbd-theme="light"]{
+  color-scheme:light;
+  --dbd-bg:#fff;--dbd-panel:#f6f7f8;--dbd-row:#fff;--dbd-overlay:#fff;
+  --dbd-ink:#111215;--dbd-secondary:#646971;--dbd-muted:#858a93;
+  --dbd-line:#dedfe3;--dbd-divider:#ededf0;--dbd-accent:#5686fe;
+  --dbd-success:#24a950;--dbd-error:#dc4545;--dbd-warning:#a47724;
+  --dbd-warning-bg:#fff9ed;--dbd-warning-line:#efddb7;--dbd-hover:#0000000c;
+}
+:root:root .dbd[data-dbd-theme="dark"],:root:root .dbd-chip[data-dbd-theme="dark"],:root:root .dbd-credit-pop[data-dbd-theme="dark"]{
+  color-scheme:dark;
+  --dbd-bg:#1c1d21;--dbd-panel:#202126;--dbd-row:#24262c;--dbd-overlay:#26282e;
+  --dbd-ink:#e6e6e6;--dbd-secondary:#b6b8be;--dbd-muted:#999;
+  --dbd-line:#36373b;--dbd-divider:#2c2d31;--dbd-accent:#5686fe;
+  --dbd-success:#3fb950;--dbd-error:#f07272;--dbd-warning:#d8b974;
+  --dbd-warning-bg:#373124;--dbd-warning-line:#5c4e31;--dbd-hover:#ffffff0d;
+}
+:root:root .dbd[data-dbd-theme="light"],:root:root .dbd[data-dbd-theme="dark"],
+:root:root .dbd-chip[data-dbd-theme="light"],:root:root .dbd-chip[data-dbd-theme="dark"]{
+  background-color:var(--dbd-bg);
+}
+:root:root .dbd-chip[data-dbd-theme]{border-radius:9px}
+:root:root .dbd-chip[data-dbd-theme="light"] .dbd-chip-trigger,
+:root:root .dbd-chip[data-dbd-theme="dark"] .dbd-chip-trigger{background:var(--dbd-bg)}
+:root:root .dbd-chip[data-dbd-theme="light"] .dbd-chip-trigger:hover,
+:root:root .dbd-chip[data-dbd-theme="light"] .dbd-chip-trigger[aria-expanded=true]{background:var(--dbd-panel)}
+:root:root .dbd-chip[data-dbd-theme="dark"] .dbd-chip-trigger:hover,
+:root:root .dbd-chip[data-dbd-theme="dark"] .dbd-chip-trigger[aria-expanded=true]{background:var(--dbd-panel)}
 .dbd *{box-sizing:border-box}
 .dbd button,.dbd input,.dbd select{font:inherit}
 .dbd button{cursor:pointer}
@@ -593,6 +623,7 @@ window.__ModuleLoader__.load({
       const date = new Date(value)
       return Number.isFinite(date.getTime()) ? localTimeFormatter.format(date) : '未记录'
     }
+    function themeMode(state) { return state?.theme === 'light' || state?.theme === 'dark' ? state.theme : 'auto' }
     function formatCredits(value) {
       return Number.isFinite(value) ? creditFormatter.format(value) : '—'
     }
@@ -751,11 +782,11 @@ window.__ModuleLoader__.load({
       const accounts = Array.isArray(snapshot?.accounts) ? snapshot.accounts : []
       const active = accounts.find((account) => account.id === snapshot?.activeAccountId)
       const balance = active?.quota?.available
-      return h('div', { className: 'dbd-chip', ref: container },
+      return h('div', { className: 'dbd-chip', 'data-dbd-theme': themeMode(snapshot), ref: container },
         h('button', { type: 'button', className: 'dbd-chip-trigger', 'aria-haspopup': 'dialog', 'aria-expanded': open, onClick: () => { setOpen((value) => !value); if (!open && !actionBusy.current) void load(false) } },
           h('span', { className: 'dbd-chip-mark', 'aria-hidden': true }, '◈'),
           accounts.length ? `积分 ${formatCredits(balance)}` : snapshot ? '未添加豆包账号' : '豆包积分'),
-        open ? createPortal(h('section', { className: 'dbd-credit-pop', ref: popup, style: position, role: 'dialog', 'aria-label': '豆包账号与积分' },
+        open ? createPortal(h('section', { className: 'dbd-credit-pop', 'data-dbd-theme': themeMode(snapshot), ref: popup, style: position, role: 'dialog', 'aria-label': '豆包账号与积分' },
           h('div', { className: 'dbd-credit-head' },
             h('strong', { className: 'dbd-credit-title' }, '豆包账号与积分'),
             h('button', { type: 'button', disabled: busy, title: '刷新所有账号积分', 'aria-label': '刷新所有账号积分', onClick: refresh },
@@ -1509,8 +1540,8 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dbd-section-head' }, h('div', null, h('h2', null, '状态与诊断'), h('p', { className: 'dbd-description' }, '查看本机配置和已记录状态，复制不含登录凭据的诊断信息。')), h(Button, { icon: 'copy', disabled: !!busy, busy: busy === 'diagnostics', onClick: copyDiagnostic }, '复制脱敏诊断')),
         h('div', { className: 'dbd-diagnostic-grid' }, h('div', { className: 'dbd-diagnostic-card' }, h('h3', null, '凭证来源'), h('strong', null, state.accounts.length ? '已保存豆包登录会话' : '尚未添加账号'), h('p', null, `${state.accounts.length} 个本机账号 · 常规状态查询不返回登录凭据`)), h('div', { className: 'dbd-diagnostic-card' }, h('h3', null, '模型路由'), h('strong', { className: 'dbd-mono' }, 'doubao'), h('p', null, `${state.models.filter((m) => m.enabled).length} 个已启用工作模型 · Harness 工具桥接`)), h('div', { className: 'dbd-diagnostic-card' }, h('h3', null, '本机配置目录'), h('strong', { className: 'dbd-mono', style: { fontSize: 11 } }, state.configDir || '由宿主环境决定'), h('p', null, '登录会话存于本机文件，请妥善保护。')), h('div', { className: 'dbd-diagnostic-card' }, h('h3', null, '插件版本'), h('strong', { className: 'dbd-mono' }, state.version), h('p', null, '第三方插件 · 通过豆包登录会话接入工作模式'))),
         h('div', { className: 'dbd-notice', style: { marginTop: 19 } }, h(Icon, { name: 'info', size: 16 }), h('div', null, h('strong', null, '遇到登录失效或验证提示？'), h('p', null, '在「账号」页重新登录，并在独立浏览器窗口中完成验证。模型目录和额度以豆包服务返回为准；服务更新后可能需要更新插件。'))), diagnostic ? h('pre', { tabIndex: 0, 'aria-label': '脱敏诊断信息' }, diagnostic) : null)
-      return h('main', { className: 'dbd' },
-        h('header', { className: 'dbd-top' }, h('div', { className: 'dbd-brand' }, h('div', { className: 'dbd-logo' }, h(BrandIcon, { size: 42 })), h('div', null, h('h1', null, '豆包驿站'), h('p', { className: 'dbd-subtitle' }, '豆包工作模型 · 账号与积分管理'))), h('div', { className: 'dbd-top-right' }, h('a', { className: 'dbd-link-button', href: 'https://github.com/Jensen0925/dsh-doubao-dock/stargazers', target: '_blank', rel: 'noreferrer' }, '点个 Star', h('span', { className: 'dbd-star', 'aria-hidden': 'true' }, '★')), h('span', { className: 'dbd-version' }, `v${state?.version || '0.7.0'}`))),
+      return h('main', { className: 'dbd', 'data-dbd-theme': themeMode(state) },
+        h('header', { className: 'dbd-top' }, h('div', { className: 'dbd-brand' }, h('div', { className: 'dbd-logo' }, h(BrandIcon, { size: 42 })), h('div', null, h('h1', null, '豆包驿站'), h('p', { className: 'dbd-subtitle' }, '豆包工作模型 · 账号与积分管理'))), h('div', { className: 'dbd-top-right' }, h('a', { className: 'dbd-link-button', href: 'https://github.com/Jensen0925/dsh-doubao-dock/stargazers', target: '_blank', rel: 'noreferrer' }, '点个 Star', h('span', { className: 'dbd-star', 'aria-hidden': true }, '★')), h('span', { className: 'dbd-version' }, `v${state?.version || '0.7.0'}`))),
         h('div', { className: 'dbd-tabs', role: 'tablist', 'aria-label': '豆包驿站设置' }, [['accounts', 'accounts', '账号'], ['models', 'models', '模型'], ['activities', 'activity', '活动记录'], ['diagnostics', 'diagnostics', '诊断']].map(([id, icon, label], index, list) => h('button', { type: 'button', role: 'tab', id: `dbd-tab-${id}`, 'aria-selected': tab === id, 'aria-controls': `dbd-panel-${id}`, tabIndex: tab === id ? 0 : -1, className: 'dbd-tab', key: id, onClick: () => setTab(id), onKeyDown: (event) => { if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? list.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + list.length) % list.length; setTab(list[next][0]); event.currentTarget.parentElement.querySelectorAll('[role="tab"]')[next]?.focus() } }, h(Icon, { name: icon, size: 15 }), label, state && (id === 'accounts' || id === 'models') ? h('span', { className: 'dbd-tab-count' }, id === 'accounts' ? state.accounts.length : state.models.filter((m) => m.enabled).length) : null))),
         state?.preview ? h('div', { className: 'dbd-notice dbd-notice-warning dbd-preview-notice' }, h(Icon, { name: 'info', size: 15 }), h('div', null, h('strong', null, '独立预览模式'), h('p', null, '此页面用于本地开发预览，不代表已在 Harness 中启用插件。'))) : null,
         state?.credentialRecovery?.accountCount ? h('div', { className: 'dbd-notice dbd-notice-warning', role: 'status' }, h(Icon, { name: 'info', size: 15 }), h('div', null, h('strong', null, `${state.credentialRecovery.accountCount} 个账号需要重新登录`), h('p', null, state.credentialRecovery.pendingBackup ? '部分登录凭据无法解密，原配置仍保留。请先检查配置目录的写入权限，完成备份后再重新登录。' : '部分登录凭据无法解密，原配置已隔离备份在配置目录中。请保留恢复备份，并在「账号」页重新登录受影响账号。'))) : null,

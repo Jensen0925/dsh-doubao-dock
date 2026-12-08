@@ -126,6 +126,8 @@ test('package identity and Config expose an enabled-by-default native plugin', (
   assert.equal(Config({}).autoRestartRunning, false)
   assert.equal(Config({ autoRestartRunning: true }).autoRestartRunning, true)
   assert.equal(Config({ autoRestartRunning: false }).autoRestartRunning, false)
+  assert.equal(Config({}).theme, 'auto')
+  assert.equal(Config({ theme: 'dark' }).theme, 'dark')
   assert.deepEqual(Config({}).allowedPluginTools, [])
   assert.deepEqual(Config({ allowedPluginTools: ['example_plugin_lookup'] }).allowedPluginTools, ['example_plugin_lookup'])
 })

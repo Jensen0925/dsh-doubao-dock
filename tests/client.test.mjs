@@ -3350,3 +3350,18 @@ test('a legacy state snapshot omits both optional model-test binding fields', as
   assert.deepEqual(JSON.parse(modelTestRequests(app)[0].options.body), { id: model.id })
   assert.match(modelTestResult(app, model.name), /测试通过/)
 })
+
+test('explicit plugin theme reaches settings, chip and portal roots, and replaces host palette aliases', async () => {
+  const css = load().exported.__test.CSS
+  assert.match(css, /:root:root \.dbd\[data-dbd-theme="light"\],:root:root \.dbd-chip\[data-dbd-theme="light"\],:root:root \.dbd-credit-pop\[data-dbd-theme="light"\]\{[^}]*color-scheme:light/)
+  assert.match(css, /:root:root \.dbd\[data-dbd-theme="dark"\],:root:root \.dbd-chip\[data-dbd-theme="dark"\],:root:root \.dbd-credit-pop\[data-dbd-theme="dark"\]\{[^}]*color-scheme:dark/)
+  assert.match(css, /:root:root \.dbd\[data-dbd-theme="light"\],:root:root \.dbd\[data-dbd-theme="dark"\],[\s\n]*:root:root \.dbd-chip\[data-dbd-theme="light"\],:root:root \.dbd-chip\[data-dbd-theme="dark"\]\{[^}]*background-color:var\(--dbd-bg\)/)
+  const explicitLight = css.match(/:root:root \.dbd\[data-dbd-theme="light"\][^{]*\{([^}]*)\}/)?.[1] || ''
+  assert.doesNotMatch(explicitLight, /--dsw-alias-/, 'explicit light must not read host aliases')
+  assert.match(source, /data-dbd-theme': themeMode\(snapshot\)/)
+  const app = modelPageHarness({ ...workState(), theme: 'dark' })
+  onTestFinished(() => app.unmount()); await app.flush()
+  const main = app.find((node) => node.type === 'main' && node.props?.className === 'dbd')
+  assert.ok(main)
+  assert.equal(main.props['data-dbd-theme'], 'dark')
+})
