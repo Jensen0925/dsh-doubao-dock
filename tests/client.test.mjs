@@ -3353,9 +3353,10 @@ test('a legacy state snapshot omits both optional model-test binding fields', as
 
 test('explicit plugin theme reaches settings, chip and portal roots, and replaces host palette aliases', async () => {
   const css = load().exported.__test.CSS
-  assert.match(css, /:root \.dbd\[data-dbd-theme="light"\],:root \.dbd-chip\[data-dbd-theme="light"\],:root \.dbd-credit-pop\[data-dbd-theme="light"\]\{[^}]*color-scheme:light/)
-  assert.match(css, /:root \.dbd\[data-dbd-theme="dark"\],:root \.dbd-chip\[data-dbd-theme="dark"\],:root \.dbd-credit-pop\[data-dbd-theme="dark"\]\{[^}]*color-scheme:dark/)
-  const explicitLight = css.match(/:root \.dbd\[data-dbd-theme="light"\][^{]*\{([^}]*)\}/)?.[1] || ''
+  assert.match(css, /:root:root \.dbd\[data-dbd-theme="light"\],:root:root \.dbd-chip\[data-dbd-theme="light"\],:root:root \.dbd-credit-pop\[data-dbd-theme="light"\]\{[^}]*color-scheme:light/)
+  assert.match(css, /:root:root \.dbd\[data-dbd-theme="dark"\],:root:root \.dbd-chip\[data-dbd-theme="dark"\],:root:root \.dbd-credit-pop\[data-dbd-theme="dark"\]\{[^}]*color-scheme:dark/)
+  assert.match(css, /:root:root \.dbd\[data-dbd-theme\],:root:root \.dbd-chip\[data-dbd-theme\]\{[^}]*background-color:var\(--dbd-bg\)/)
+  const explicitLight = css.match(/:root:root \.dbd\[data-dbd-theme="light"\][^{]*\{([^}]*)\}/)?.[1] || ''
   assert.doesNotMatch(explicitLight, /--dsw-alias-/, 'explicit light must not read host aliases')
   assert.match(source, /data-dbd-theme': themeMode\(snapshot\)/)
   const app = modelPageHarness({ ...workState(), theme: 'dark' })

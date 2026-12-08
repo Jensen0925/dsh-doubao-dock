@@ -482,9 +482,10 @@ window.__ModuleLoader__.load({
 :root:not([data-theme="auto"],[data-theme="light"],[data-theme="dark"]) :is(.dark .dbd,.dark .dbd-chip,.dark .dbd-credit-pop){color-scheme:dark}
 :root[data-theme="light"] :is(.dbd,.dbd-chip,.dbd-credit-pop){color-scheme:light}
 :root[data-theme="dark"] :is(.dbd,.dbd-chip,.dbd-credit-pop){color-scheme:dark}
-/* The plugin's explicit theme is independent of host aliases and appears after
-   host data-theme rules so a dark host with "light" selected cannot win. */
-:root .dbd[data-dbd-theme="light"],:root .dbd-chip[data-dbd-theme="light"],:root .dbd-credit-pop[data-dbd-theme="light"]{
+/* The plugin's explicit theme is independent of host aliases and legacy .dark
+   rules, while auto keeps the host palette and transparent surfaces. The repeated
+   root selector ties legacy specificity and wins by appearing after host rules. */
+:root:root .dbd[data-dbd-theme="light"],:root:root .dbd-chip[data-dbd-theme="light"],:root:root .dbd-credit-pop[data-dbd-theme="light"]{
   color-scheme:light;
   --dbd-bg:#fff;--dbd-panel:#f6f7f8;--dbd-row:#fff;--dbd-overlay:#fff;
   --dbd-ink:#111215;--dbd-secondary:#646971;--dbd-muted:#858a93;
@@ -492,7 +493,7 @@ window.__ModuleLoader__.load({
   --dbd-success:#24a950;--dbd-error:#dc4545;--dbd-warning:#a47724;
   --dbd-warning-bg:#fff9ed;--dbd-warning-line:#efddb7;--dbd-hover:#0000000c;
 }
-:root .dbd[data-dbd-theme="dark"],:root .dbd-chip[data-dbd-theme="dark"],:root .dbd-credit-pop[data-dbd-theme="dark"]{
+:root:root .dbd[data-dbd-theme="dark"],:root:root .dbd-chip[data-dbd-theme="dark"],:root:root .dbd-credit-pop[data-dbd-theme="dark"]{
   color-scheme:dark;
   --dbd-bg:#1c1d21;--dbd-panel:#202126;--dbd-row:#24262c;--dbd-overlay:#26282e;
   --dbd-ink:#e6e6e6;--dbd-secondary:#b6b8be;--dbd-muted:#999;
@@ -500,6 +501,16 @@ window.__ModuleLoader__.load({
   --dbd-success:#3fb950;--dbd-error:#f07272;--dbd-warning:#d8b974;
   --dbd-warning-bg:#373124;--dbd-warning-line:#5c4e31;--dbd-hover:#ffffff0d;
 }
+:root:root .dbd[data-dbd-theme],:root:root .dbd-chip[data-dbd-theme]{
+  background-color:var(--dbd-bg);
+}
+:root:root .dbd-chip[data-dbd-theme]{border-radius:9px}
+:root:root .dbd-chip[data-dbd-theme="light"] .dbd-chip-trigger,
+:root:root .dbd-chip[data-dbd-theme="dark"] .dbd-chip-trigger{background:var(--dbd-bg)}
+:root:root .dbd-chip[data-dbd-theme="light"] .dbd-chip-trigger:hover,
+:root:root .dbd-chip[data-dbd-theme="light"] .dbd-chip-trigger[aria-expanded=true]{background:var(--dbd-panel)}
+:root:root .dbd-chip[data-dbd-theme="dark"] .dbd-chip-trigger:hover,
+:root:root .dbd-chip[data-dbd-theme="dark"] .dbd-chip-trigger[aria-expanded=true]{background:var(--dbd-panel)}
 .dbd *{box-sizing:border-box}
 .dbd button,.dbd input,.dbd select{font:inherit}
 .dbd button{cursor:pointer}
