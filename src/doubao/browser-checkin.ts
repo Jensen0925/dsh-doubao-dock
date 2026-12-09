@@ -10,10 +10,12 @@ import { DAILY_CHECKIN_GROUP, DOUBAO_ORIGIN, number, parseCheckinResult, parseDa
 
 const PAGE_URL = `${DOUBAO_ORIGIN}/pc/agent-explore?enter_method=fixed_entry`
 const COMPATIBILITY_MARKER = 'SamanthaDoubao/2.38.18'
+const IDENTITY_REQUEST_TIMEOUT_MS = 10_000
+const AWAITED_PAGE_EVALUATION_TIMEOUT_MS = IDENTITY_REQUEST_TIMEOUT_MS + 1_000
 interface Frame { method?: string; sessionId?: string; params?: Record<string, unknown> }
 export interface CheckinCdp {
   onEvent?: (frame: Frame) => void
-  call(method: string, params?: Record<string, unknown>, sessionId?: string): Promise<Record<string, unknown>>
+  call(method: string, params?: Record<string, unknown>, sessionId?: string, timeoutMs?: number): Promise<Record<string, unknown>>
 }
 /** @internal Injection is for offline tests, never sourced from host configuration. */
 export interface CheckinBrowserRuntime {
@@ -151,7 +153,7 @@ async function runCheckinBrowser(options: BrowserCheckinOptions, readOnly: boole
     const cookie = parseCookieHeader(options.session.cookie)
     runtime = await (options.launch ?? launchCheckinBrowser)({ directory: options.directory, signal })
     const { cdp, sessionId, targetId } = runtime
-    const call = (method: string, params: Record<string, unknown> = {}, page = true) => { signal.throwIfAborted(); return abortable(cdp.call(method, params, page ? sessionId : undefined), signal) }
+    const call = (method: string, params: Record<string, unknown> = {}, page = true, timeoutMs?: number) => { signal.throwIfAborted(); return abortable(cdp.call(method, params, page ? sessionId : undefined, timeoutMs), signal) }
     const check = () => {
       signal.throwIfAborted()
       if (failure) throw failure
@@ -232,8 +234,8 @@ async function runCheckinBrowser(options: BrowserCheckinOptions, readOnly: boole
       return { name, value: pair.slice(at + 1).trim(), domain: '.doubao.com', path: '/', secure: true, httpOnly: !/(?:csrf|xsrf)/i.test(name) && /^(?:session|sid(?:_|$)|uid(?:_|$)|passport)/i.test(name), sameSite: 'Lax' }
     })
     await call('Network.setCookies', { cookies })
-    const evaluate = async (expression: string): Promise<Record<string, unknown>> => {
-      const result = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true })
+    const evaluate = async (expression: string, timeoutMs?: number): Promise<Record<string, unknown>> => {
+      const result = await call('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true, userGesture: true }, true, timeoutMs)
       if (result.exceptionDetails) throw fail('BROWSER_PROTOCOL', '无法读取豆包官方页面，请在浏览器中检查。')
       return record(record(result.result)?.value) ?? {}
     }
@@ -265,7 +267,7 @@ async function runCheckinBrowser(options: BrowserCheckinOptions, readOnly: boole
     // CDP drops Sec-CH-UA-* when overriding only the UA string. Read the
     // real browser metadata from this HTTPS renderer, then pass it together
     // with the desktop-compatible UA so both signals remain consistent.
-    const uaMetadataResult = await evaluate(`(async()=>{const data=navigator.userAgentData;if(!data||typeof data.getHighEntropyValues!=='function')return null;const high=await data.getHighEntropyValues(['architecture','bitness','model','platformVersion','fullVersionList','wow64']);return{brands:data.brands,platform:data.platform,mobile:data.mobile,...high}})()`)
+    const uaMetadataResult = await evaluate(`(async()=>{const data=navigator.userAgentData;if(!data||typeof data.getHighEntropyValues!=='function')return null;const high=await data.getHighEntropyValues(['architecture','bitness','model','platformVersion','fullVersionList','wow64']);return{brands:data.brands,platform:data.platform,mobile:data.mobile,...high}})()`, AWAITED_PAGE_EVALUATION_TIMEOUT_MS)
     const uaMetadata = record(uaMetadataResult)
     const brands = Array.isArray(uaMetadata?.brands) ? uaMetadata.brands.map(record).filter((row): row is Record<string, unknown> => Boolean(row && typeof row.brand === 'string' && row.brand.length <= 100 && typeof row.version === 'string' && row.version.length <= 40)).map(row => ({ brand: row.brand as string, version: row.version as string })) : []
     const fullVersionList = Array.isArray(uaMetadata?.fullVersionList) ? uaMetadata.fullVersionList.map(record).filter((row): row is Record<string, unknown> => Boolean(row && typeof row.brand === 'string' && row.brand.length <= 100 && typeof row.version === 'string' && row.version.length <= 40)).map(row => ({ brand: row.brand as string, version: row.version as string })) : []
@@ -282,12 +284,13 @@ async function runCheckinBrowser(options: BrowserCheckinOptions, readOnly: boole
       check()
       const result = await evaluate(`(async()=>{
         if(location.origin!==${JSON.stringify(DOUBAO_ORIGIN)}||location.pathname!=='/pc/agent-explore')return {wrongOrigin:true};
-        const r=await fetch(${JSON.stringify(DOUBAO_ACCOUNT_URL)},{credentials:'include',redirect:'error'});
-        const readText=async()=>{
-          if(!r.body)return '';
-          const reader=r.body.getReader(),decoder=new TextDecoder(),parts=[];
-          let size=0,complete=false;
-          try{
+        const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),${IDENTITY_REQUEST_TIMEOUT_MS});
+        let reader,complete=false;
+        try{
+          const r=await fetch(${JSON.stringify(DOUBAO_ACCOUNT_URL)},{credentials:'include',redirect:'error',signal:controller.signal});
+          const readText=async()=>{
+            if(!r.body)return '';
+            reader=r.body.getReader();const decoder=new TextDecoder(),parts=[];let size=0;
             for(;;){
               const {done,value}=await reader.read();
               if(done){complete=true;break}
@@ -297,16 +300,16 @@ async function runCheckinBrowser(options: BrowserCheckinOptions, readOnly: boole
             }
             parts.push(decoder.decode());
             return parts.join('');
-          }finally{
-            if(!complete)void reader.cancel().catch(()=>{});
-            reader.releaseLock();
-          }
-        };
-        let p;try{p=JSON.parse(await readText())}catch{return {httpStatus:r.status}}
-        if(!p||typeof p!=='object'||Array.isArray(p))return {httpStatus:r.status};
-        const d=p.data;
-        return {httpStatus:r.status,code:p.code??p.error_code??0,accountCode:d?.error_code??0,userId:d?.user_id_str??d?.user_id??d?.uid};
-      })()`)
+          };
+          let p;try{p=JSON.parse(await readText())}catch{return {httpStatus:r.status}}
+          if(!p||typeof p!=='object'||Array.isArray(p))return {httpStatus:r.status};
+          const d=p.data;
+          return {httpStatus:r.status,code:p.code??p.error_code??0,accountCode:d?.error_code??0,userId:d?.user_id_str??d?.user_id??d?.uid};
+        }catch{return controller.signal.aborted?{timedOut:true}:{networkError:true}}
+        finally{clearTimeout(timer);if(reader){if(!complete)void reader.cancel().catch(()=>{});reader.releaseLock()}}
+      })()`, AWAITED_PAGE_EVALUATION_TIMEOUT_MS)
+      if (result.timedOut === true) throw fail('TIMEOUT', '豆包账号核验超时，请稍后重试。', 504)
+      if (result.networkError === true) throw fail('NETWORK', '读取豆包账号信息失败，请检查网络后重试。')
       if (result.wrongOrigin === true) return false
       assertBusiness(result, number(result.httpStatus) ?? 0, forwarded ? 'verification' : 'identity')
       if (number(result.accountCode) !== 0) throw fail('SESSION_EXPIRED', '豆包未接受当前登录会话，请重新登录。', 401)

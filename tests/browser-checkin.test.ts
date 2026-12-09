@@ -31,6 +31,7 @@ interface FixtureOptions {
   earlyClaim?: boolean
   foreignEvents?: boolean
   hangIdentity?: boolean
+  identityDelayMs?: number
   initialContextErrors?: number
   cleanupError?: boolean
   closeOnClick?: boolean
@@ -51,7 +52,7 @@ interface FixtureOptions {
   evaluateIdentity?: (expression: string) => Promise<unknown>
 }
 function fixture(options: FixtureOptions = {}) {
-  const commands: Array<{ method: string; params: Record<string, unknown>; sessionId?: string }> = []
+  const commands: Array<{ method: string; params: Record<string, unknown>; sessionId?: string; timeoutMs?: number }> = []
   const bodies = new Map<string, string>()
   const eventErrors: unknown[] = []
   let identities = 0, clicks = 0, allowed = 0, blocked = 0, closed = 0, browserClosed = false, count = 0, navigations = 0, wrongOriginChecks = 0, pageReadyChecks = 0
@@ -76,8 +77,8 @@ function fixture(options: FixtureOptions = {}) {
     emit('Fetch.requestPaused', { requestId: `fetch-${id}`, networkId: id, request })
   }
   const cdp: CheckinCdp = {
-    async call(method, params = {}, sessionId) {
-      commands.push({ method, params, sessionId })
+    async call(method, params = {}, sessionId, timeoutMs = 5000) {
+      commands.push({ method, params, sessionId, timeoutMs })
       if (method === 'Browser.getVersion') return { product: 'Chrome/152.0.0.0', userAgent: 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) HeadlessChrome/152.0.0.0 Safari/537.36' }
       if (method === 'Page.navigate') {
         navigations++
@@ -113,13 +114,30 @@ function fixture(options: FixtureOptions = {}) {
       if (method === 'Runtime.evaluate') {
         const expression = String(params.expression)
         if (expression.includes('await fetch(')) {
-          if (options.evaluateIdentity) return result(await options.evaluateIdentity(expression))
-          if (options.hangIdentity) return new Promise(() => {})
-          const values = options.ids ?? ['fixture-user']
           const identityNumber = ++identities
-          if (identityNumber === options.wrongOriginAtIdentity) return result({ wrongOrigin: true })
-          const userId = values[Math.min(identityNumber - 1, values.length - 1)]
-          return result({ httpStatus: options.identityHttpStatus ?? 200, code: options.identityCode ?? 0, accountCode: 0, userId })
+          const identityResult = async () => {
+            if (options.evaluateIdentity) return result(await options.evaluateIdentity(expression))
+            if (options.hangIdentity) return new Promise<Record<string, unknown>>(() => {})
+            const values = options.ids ?? ['fixture-user']
+            if (identityNumber === options.wrongOriginAtIdentity) return result({ wrongOrigin: true })
+            const userId = values[Math.min(identityNumber - 1, values.length - 1)]
+            return result({ httpStatus: options.identityHttpStatus ?? 200, code: options.identityCode ?? 0, accountCode: 0, userId })
+          }
+          if (options.identityDelayMs && identityNumber === 1) {
+            return await new Promise<Record<string, unknown>>((resolve, reject) => {
+              let settled = false
+              const timeout = setTimeout(() => {
+                settled = true
+                reject(new AuthError('读取登录浏览器超时。', 'BROWSER_TIMEOUT', 504))
+              }, timeoutMs)
+              setTimeout(() => {
+                if (settled) return
+                clearTimeout(timeout)
+                Promise.resolve(identityResult()).then(resolve, reject)
+              }, options.identityDelayMs)
+            })
+          }
+          return identityResult()
         }
         if (expression.includes('navigator.userAgentData')) return result(fixtureUaMetadata)
         if (expression.includes('ready:document.readyState')) {
@@ -146,10 +164,10 @@ function fixture(options: FixtureOptions = {}) {
 }
 function errorCode(code: string) { return (error: unknown) => error instanceof AuthError && error.code === code && !error.message.includes('fixture-private') && !error.message.includes('a_bogus') }
 
-function executeIdentity(expression: string, response: unknown) {
+function executeIdentity(expression: string, response: unknown, fetcher: (url: string, options: { signal: AbortSignal }) => Promise<unknown> = async () => response) {
   return vm.runInNewContext(expression, {
     location: { origin: DOUBAO_ORIGIN, pathname: '/pc/agent-explore' },
-    fetch: async () => response, TextDecoder,
+    fetch: fetcher, TextDecoder, AbortController, setTimeout, clearTimeout,
   }) as Promise<unknown>
 }
 
@@ -171,6 +189,34 @@ test('the real renderer identity expression stops at the byte limit and cancels 
   assert.equal(released, 1)
   assert.equal(f.stats().allowed, 0)
   assert.equal(f.stats().closed, 1)
+})
+
+test('account identity CDP evaluation accepts a response slower than the default command timeout', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const f = fixture({ identityDelayMs: 6000 })
+    const pending = f.read({ timeoutMs: 20_000 })
+    await vi.advanceTimersByTimeAsync(6000)
+    assert.deepEqual(await pending, { status: 'pending', message: '今日尚未签到。' })
+    const identityCall = f.commands.find(command => command.method === 'Runtime.evaluate' && String(command.params.expression).includes('await fetch('))
+    assert.equal(identityCall?.timeoutMs, 11_000)
+    assert.equal(f.stats().allowed, 0)
+    assert.equal(f.stats().closed, 1)
+  } finally { vi.useRealTimers() }
+})
+
+test('account identity fetch has its own deadline and reports a retryable timeout', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const f = fixture({ evaluateIdentity: expression => executeIdentity(expression, undefined, (_url, options) => new Promise((_resolve, reject) => {
+      options.signal.addEventListener('abort', () => reject(new Error('request aborted')), { once: true })
+    })) })
+    const pending = assert.rejects(f.read({ timeoutMs: 20_000 }), errorCode('TIMEOUT'))
+    await vi.advanceTimersByTimeAsync(10_000)
+    await pending
+    assert.equal(f.stats().allowed, 0)
+    assert.equal(f.stats().closed, 1)
+  } finally { vi.useRealTimers() }
 })
 
 test('the real renderer identity expression decodes split UTF-8 and BOM at the exact byte limit', async () => {
