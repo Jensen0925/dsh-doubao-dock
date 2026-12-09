@@ -86,7 +86,7 @@ https://github.com/Jensen0925/dsh-doubao-dock.git
 
 Git installations compile locally. If the host asks you to allow build scripts, allow them in the relevant profile and retry.
 
-**Offline package:** Download `dsh-doubao-dock-0.7.1.tgz` from [GitHub Releases](https://github.com/Jensen0925/dsh-doubao-dock/releases), verify it against `SHA256SUMS` from the same release, and install it through the host's local package installation entry.
+**Offline package:** Download `dsh-doubao-dock-0.7.2.tgz` from [GitHub Releases](https://github.com/Jensen0925/dsh-doubao-dock/releases), verify it against `SHA256SUMS` from the same release, and install it through the host's local package installation entry.
 
 **Custom index:** Harness versions supporting format 1 custom plugin indexes can add this project's index under **插件 → 发现 (Plugins → Discover)**:
 
