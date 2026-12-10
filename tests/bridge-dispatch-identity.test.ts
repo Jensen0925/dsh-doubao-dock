@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { createContext, runInContext } from 'node:vm'
 import { afterEach, test, vi } from 'vitest'
-import { BridgeIdentityError, bridgeJson, bridgeStream, liveBridge } from '../src/doubao/bridge.js'
+import { BridgeIdentityError, bridgeJson, bridgeStream, liveBridge, pickTarget } from '../src/doubao/bridge.js'
 import { DoubaoClient, type WorkStreamEvent } from '../src/doubao/client.js'
 import { PATHS } from '../src/doubao/protocol.js'
 import type { ModelConfig } from '../src/types.js'
@@ -13,7 +13,7 @@ const identity = (userId: unknown = expectedUserId, fields: Record<string, unkno
 const businessUrl = `https://www.doubao.com${PATHS.quota}?aid=fixture-app`
 
 /** The real page program runs in the target associated with this CDP socket. */
-function fixture(pageFetch: typeof fetch, pageUrl = 'doubao://doubao-chat') {
+function fixture(pageFetch: typeof fetch, pageUrl = 'doubao://doubao-chat', targetUrl = 'doubao://doubao-chat') {
   const sockets: Socket[] = []
   let discoveries = 0
   let cookie = 'sessionid=offline-lease-account; sid_tt=offline-lease-account; uid_tt=offline-lease-user'
@@ -74,7 +74,7 @@ function fixture(pageFetch: typeof fetch, pageUrl = 'doubao://doubao-chat') {
   vi.stubGlobal('WebSocket', Socket)
   vi.stubGlobal('fetch', async () => {
     discoveries++
-    return Response.json([{ type: 'page', url: 'doubao://doubao-chat', webSocketDebuggerUrl: 'ws://fixture/actual-dispatch-page' }])
+    return Response.json([{ type: 'page', url: targetUrl, webSocketDebuggerUrl: 'ws://fixture/actual-dispatch-page' }])
   })
   return { sockets, context, wireRequests, networkFetch, setCookie: (value: string) => { cookie = value }, stripBusinessMarker: () => { stripBusinessMarker = true }, disconnectBeforeBusiness: () => { disconnectBeforeBusiness = true }, discoveries: () => discoveries }
 }
@@ -120,6 +120,58 @@ test.each(['json', 'stream'] as const)('%s accepts the chrome internal page and 
   const result = await request(kind)
   assert.deepEqual(result, kind === 'json' ? { status: 200, text: 'business-result' } : 'business-result')
   assert.equal(business, 1)
+})
+
+test.each([
+  'doubaowork://doubaowork-chat/chat',
+  'chrome://doubaowork-chat/chat?source=work',
+])('%s is a supported Doubao Work page for identity-checked dispatch', async pageUrl => {
+  const paths: string[] = []
+  const f = fixture(async url => {
+    const path = new URL(String(url)).pathname
+    paths.push(path)
+    return path === PATHS.identity ? Response.json(identity()) : new Response('business-result')
+  }, pageUrl, pageUrl)
+  assert.deepEqual(await request('json'), { status: 200, text: 'business-result' })
+  assert.deepEqual(paths, [PATHS.identity, PATHS.quota])
+  assert.equal(f.discoveries(), 1)
+})
+
+test('target selection accepts only exact Doubao Work page origins without a port', () => {
+  for (const url of ['doubaowork://doubaowork-chat/chat', 'chrome://doubaowork-chat/chat']) {
+    assert.ok(pickTarget([{ type: 'page', url, webSocketDebuggerUrl: 'ws://fixture/work' }]), url)
+  }
+
+  const rejected = [
+    'doubao://doubaowork-chat/chat',
+    'https://doubaowork-chat/chat',
+    'chrome://doubao-work-chat/chat',
+    'chrome://doubaowork-chat.attacker.invalid/chat',
+    'doubaowork://doubaowork-chat.attacker.invalid/chat',
+    'chrome://doubaowork-chat:9444/chat',
+    'doubaowork://doubaowork-chat:9444/chat',
+    'chrome://user@doubaowork-chat/chat',
+  ]
+  for (const url of rejected) {
+    assert.equal(pickTarget([{ type: 'page', url, webSocketDebuggerUrl: 'ws://fixture/work' }]), undefined, url)
+  }
+  assert.equal(pickTarget([{ type: 'service_worker', url: 'chrome://doubaowork-chat/' }]), undefined)
+})
+
+test.each(['json', 'stream'] as const)('%s refuses a Doubao Work page that navigates to an unsupported lookalike host', async kind => {
+  let business = 0
+  const pageUrl = 'chrome://doubaowork-chat/chat'
+  const f = fixture(async url => {
+    if (new URL(String(url)).pathname === PATHS.identity) {
+      f.context.window.location = new URL('chrome://doubaowork-chat.attacker.invalid/chat')
+      return Response.json(identity())
+    }
+    business++
+    return new Response('must not be sent')
+  }, pageUrl, pageUrl)
+
+  await assert.rejects(request(kind), { code: 'BRIDGE_IDENTITY_UNCONFIRMED' })
+  assert.equal(business, 0)
 })
 
 test.each([

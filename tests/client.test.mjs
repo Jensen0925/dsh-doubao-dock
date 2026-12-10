@@ -60,6 +60,13 @@ test('settings stylesheet stays aligned with the offline prototype', () => {
   assert.equal(load().exported.__test.CSS.trim(), prototypeCss.trim())
 })
 
+test('quota popover keeps long refresh errors inside the viewport', () => {
+  const css = load().exported.__test.CSS
+  assert.match(css, /\.dbd-pool-credit-breakdown\{[^}]*width:min\(360px,calc\(100cqi - 28px\),calc\(100vw - 120px\)\)/)
+  assert.match(css, /\.dbd-pool-credit-breakdown\{[^}]*min-width:min\(250px,calc\(100cqi - 28px\),calc\(100vw - 120px\)\)/)
+  assert.match(css, /\.dbd-pool-credit-breakdown \.dbd-description\{[^}]*overflow-wrap:anywhere/)
+})
+
 test('reads state and posts JSON without browser credential persistence', async () => {
   const calls = []
   const { exported } = load(async (url, options) => { calls.push({ url, options }); return { ok: true, json: async () => ({ ok: true, saved: true }) } })
