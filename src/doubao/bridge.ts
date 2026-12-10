@@ -83,6 +83,8 @@ export function pickTarget(list: unknown): Target | undefined {
       if (url.username || url.password) return false
       return url.origin === 'https://www.doubao.com'
         || ((url.protocol === 'doubao:' || url.protocol === 'chrome:') && url.hostname === 'doubao-chat' && !url.port)
+        || (url.protocol === 'doubaowork:' && url.hostname === 'doubaowork-chat' && !url.port)
+        || (url.protocol === 'chrome:' && url.hostname === 'doubaowork-chat' && !url.port)
     } catch { return false }
   }) as Target | undefined
 }
@@ -269,9 +271,10 @@ function runWindowsDiscovery(script: string, signal?: AbortSignal): Promise<{ st
 /** A running process is the best source; install records and known paths follow. */
 async function windowsRunningClient(signal?: AbortSignal): Promise<string | undefined> {
   try {
-    const { stdout } = await runWindowsDiscovery('Get-Process -Name Doubao -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Path', signal)
-    const executable = stdout.split(/\r?\n/).map(value => value.trim()).find(Boolean)
-    if (executable && /(?:^|[\\/])Doubao\.exe$/i.test(executable) && existsSync(executable)) return executable
+    const { stdout } = await runWindowsDiscovery("Get-Process -Name DoubaoWork,Doubao -ErrorAction SilentlyContinue | Sort-Object @{Expression={if($_.ProcessName -eq 'DoubaoWork'){0}else{1}}} | Select-Object -ExpandProperty Path", signal)
+    for (const executable of stdout.split(/\r?\n/).map(value => value.trim()).filter(Boolean)) {
+      if (/(?:^|[\\/])Doubao(?:Work)?\.exe$/i.test(executable) && existsSync(executable)) return executable
+    }
   } catch { signal?.throwIfAborted() }
   return undefined
 }
@@ -285,14 +288,28 @@ function registryPath(value: string): string {
 /** The uninstall entry survives after the client is closed and may live on any drive. */
 async function windowsInstalledClient(signal?: AbortSignal): Promise<string | undefined> {
   try {
-    const script = "$keys=@('HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Doubao','HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Doubao','HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Doubao'); foreach($k in $keys){$p=Get-ItemProperty -LiteralPath $k -ErrorAction SilentlyContinue; if($p){if($p.DisplayIcon){$p.DisplayIcon};if($p.UninstallString){$p.UninstallString};break}}"
+    // Check Work first: both products may be installed, but one is more likely
+    // to have the signed page that this bridge needs. Do not stop at the first
+    // registry key; a stale HKCU entry must not hide a valid HKLM install.
+    const entries = [
+      ['DoubaoWork', 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DoubaoWork'],
+      ['DoubaoWork', 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DoubaoWork'],
+      ['DoubaoWork', 'HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\DoubaoWork'],
+      ['Doubao', 'HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Doubao'],
+      ['Doubao', 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Doubao'],
+      ['Doubao', 'HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Doubao'],
+    ] as const
+    const script = `$entries=@(${entries.map(([name, key]) => `@{Name='${name}';Key='${key}'}`).join(',')}); foreach($e in $entries){$p=Get-ItemProperty -LiteralPath $e.Key -ErrorAction SilentlyContinue; if($p){if($p.DisplayIcon){Write-Output ($e.Name + '|' + $p.DisplayIcon)};if($p.UninstallString){Write-Output ($e.Name + '|' + $p.UninstallString)}}}`
     const { stdout } = await runWindowsDiscovery(script, signal)
     for (const line of stdout.split(/\r?\n/)) {
-      const raw = registryPath(line)
+      const separator = line.indexOf('|')
+      const clientName = separator >= 0 && line.slice(0, separator) === 'DoubaoWork' ? 'DoubaoWork' : 'Doubao'
+      const executableName = `${clientName}.exe`
+      const raw = registryPath(separator >= 0 ? line.slice(separator + 1) : line)
       if (!raw) continue
-      const candidates = /(?:^|[\\/])Doubao\.exe$/i.test(raw)
+      const candidates = /(?:^|[\\/])Doubao(?:Work)?\.exe$/i.test(raw)
         ? [raw]
-        : [win32.join(win32.dirname(raw), 'app', 'Doubao.exe'), win32.join(win32.dirname(raw), 'Doubao.exe')]
+        : [win32.join(win32.dirname(raw), 'app', executableName), win32.join(win32.dirname(raw), executableName)]
       for (const executable of candidates) if (existsSync(executable)) return executable
     }
   } catch { signal?.throwIfAborted() }
@@ -333,7 +350,9 @@ export async function discoverClientExe(platform = process.platform, env = proce
     if (installed) return installed
     const roots = [env.LOCALAPPDATA, env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramW6432, 'C:\\Program Files', 'C:\\Program Files (x86)'].filter((value): value is string => Boolean(value))
     for (const root of new Set(roots)) {
-      for (const executable of [win32.join(root, 'Doubao', 'app', 'Doubao.exe'), win32.join(root, 'Doubao', 'Doubao.exe')]) if (existsSync(executable)) return executable
+      for (const client of ['DoubaoWork', 'Doubao']) {
+        for (const executable of [win32.join(root, client, 'app', `${client}.exe`), win32.join(root, client, `${client}.exe`)]) if (existsSync(executable)) return executable
+      }
     }
   }
   const fallback = platform === 'darwin' ? '/Applications/Doubao.app/Contents/MacOS/Doubao' : platform === 'linux' ? '/opt/Doubao/doubao' : undefined
@@ -349,7 +368,7 @@ async function clientRunning(platform = process.platform, signal?: AbortSignal):
   signal?.throwIfAborted()
   let running = false
   if (platform === 'win32') {
-    try { const { stdout } = await run('tasklist', ['/FI', 'IMAGENAME eq Doubao.exe', '/NH'], 5000, signal); running = /Doubao\.exe/i.test(stdout) }
+    try { const { stdout } = await run('tasklist', ['/NH'], 15_000, signal); running = /(?:^|\s)Doubao(?:Work)?\.exe(?:\s|$)/im.test(stdout) }
     catch { signal?.throwIfAborted(); throw new BridgeStartupError('无法确认豆包是否已在运行，已停止自动启动。请检查系统进程查询权限后重试。') }
   } else {
     try { await run('pgrep', ['-x', platform === 'linux' ? 'doubao' : 'Doubao'], 5000, signal); running = true }
@@ -399,14 +418,36 @@ async function stopExistingClient(platform: NodeJS.Platform, signal?: AbortSigna
   signal?.throwIfAborted()
   try {
     if (platform === 'darwin') await run('osascript', ['-e', 'tell application "Doubao" to quit'], 5000, signal)
-    else if (platform === 'win32') await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-Process -Name Doubao -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow() }'], 5000, signal)
+    else if (platform === 'win32') await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', 'Get-Process -Name DoubaoWork,Doubao -ErrorAction SilentlyContinue | ForEach-Object { [void]$_.CloseMainWindow() }'], 5000, signal)
     else await run('pkill', ['-TERM', '-x', 'doubao'], 5000, signal)
   } catch { signal?.throwIfAborted() }
   for (let index = 0; index < 25; index++) {
     if (!await clientRunning(platform, signal)) return
     await delay(200, undefined, { signal })
   }
-  throw new BridgeStartupError('豆包尚未退出，已停止重启。请先保存内容并手动退出豆包，再重新发起会话。', 'BRIDGE_QUIT_FAILED')
+  // Only clean up a confirmed headless DoubaoWork group after the authorized
+  // graceful restart fails. A visible main process protects its renderer
+  // children too; killing only the headless children can still lose user work.
+  if (platform === 'win32') {
+    let workForceRequested = false
+    try {
+      const { stdout } = await runWindowsDiscovery("$ErrorActionPreference = 'Stop'; $processes = @(Get-Process -Name DoubaoWork -ErrorAction SilentlyContinue); $handles = @(foreach($p in $processes){$p.Refresh(); $p.MainWindowHandle.ToInt64()}); ConvertTo-Json -InputObject $handles -Compress", signal)
+      const handles: unknown = JSON.parse(stdout)
+      if (Array.isArray(handles) && handles.length > 0 && handles.every(handle => handle === 0)) {
+        // Recheck the whole group in the command that terminates it, then use
+        // those exact process objects rather than reselecting by name.
+        const result = await runWindowsDiscovery("$ErrorActionPreference = 'Stop'; $processes = @(Get-Process -Name DoubaoWork -ErrorAction SilentlyContinue); foreach($p in $processes){$p.Refresh(); if($p.MainWindowHandle -ne [IntPtr]::Zero){return}}; if($processes.Count -gt 0){$processes | Stop-Process -Force -ErrorAction Stop; Write-Output 'stopped'}", signal)
+        workForceRequested = result.stdout.trim() === 'stopped'
+      }
+    } catch { signal?.throwIfAborted() }
+    if (workForceRequested) {
+      for (let index = 0; index < 25; index++) {
+        if (!await clientRunning(platform, signal)) return
+        await delay(200, undefined, { signal })
+      }
+    }
+  }
+  throw new BridgeStartupError('豆包客户端尚未退出，已停止重启。请先保存内容并手动退出客户端，再重新发起会话。', 'BRIDGE_QUIT_FAILED')
 }
 
 async function waitForClient(port: number, tries: number, signal?: AbortSignal): Promise<boolean> {
@@ -732,8 +773,9 @@ async function guardPageCredentials(cdp: Cdp, url: string, token: string, requir
    * must keep stopping the dispatch.
    *
    * Checked once per operation. The in-page guard already restricts the page to
-   * `https://www.doubao.com` or a `doubao:`/`chrome:` `doubao-chat` surface, so
-   * reading only the scheme here cannot widen what an operation accepts.
+   * `https://www.doubao.com`, `doubao:`/`chrome:` `doubao-chat`, or the exact
+   * `doubaowork:`/`chrome:` `doubaowork-chat` surface, so reading only the
+   * scheme here cannot widen what an operation accepts.
    */
   let specialOrigin: Promise<boolean> | undefined
   const specialOriginPage = (): Promise<boolean> => {
@@ -742,7 +784,7 @@ async function guardPageCredentials(cdp: Cdp, url: string, token: string, requir
       returnByValue: true,
     }, signal, 5_000).then((result) => {
       const value = record(record(result)?.result)?.value
-      return typeof value === 'string' && (value === 'chrome:' || value === 'doubao:')
+      return typeof value === 'string' && (value === 'chrome:' || value === 'doubao:' || value === 'doubaowork:')
     }).catch(() => false)
     return specialOrigin
   }
@@ -954,12 +996,15 @@ function pageIdentityGuard(url: string, expectedUserId?: string, preserveRefusal
     const identityFailure = (code = 'BRIDGE_IDENTITY_UNCONFIRMED') => { const error = new Error(code); error.bridgeIdentityCode = code; return error }
     let page
     try { page = new URL(window.location.href) } catch { throw identityFailure() }
-    const officialPage = !page.username && !page.password && (page.origin === 'https://www.doubao.com' || ((page.protocol === 'doubao:' || page.protocol === 'chrome:') && page.hostname === 'doubao-chat' && !page.port))
+    const officialPage = !page.username && !page.password && (page.origin === 'https://www.doubao.com'
+      || ((page.protocol === 'doubao:' || page.protocol === 'chrome:') && page.hostname === 'doubao-chat' && !page.port)
+      || (page.protocol === 'doubaowork:' && page.hostname === 'doubaowork-chat' && !page.port)
+      || (page.protocol === 'chrome:' && page.hostname === 'doubaowork-chat' && !page.port))
     if (!${JSON.stringify(official && expectedValid)} || !officialPage) throw identityFailure()
     let verifiedIdentityResult
     try {
       ctl.signal.throwIfAborted()
-      const identityResponse = await fetch(${JSON.stringify(reuse ? url : identityUrl.toString())}, { method: 'GET', headers: ${JSON.stringify(credentialToken ? { [CREDENTIAL_MARKER_HEADER]: `${credentialToken}:identity` } : {})}, signal: ctl.signal, redirect: 'error' })
+      const identityResponse = await fetch(${JSON.stringify(reuse ? url : identityUrl.toString())}, { method: 'GET', headers: ${JSON.stringify(credentialToken ? { [CREDENTIAL_MARKER_HEADER]: `${credentialToken}:identity` } : {})}, credentials: 'include', signal: ctl.signal, redirect: 'error' })
       const identityText = await readText(identityResponse, 1048576)
       ctl.signal.throwIfAborted()
       if (identityResponse.redirected || window.location.href !== page.href) throw identityFailure()
@@ -1015,7 +1060,7 @@ export function streamPageProgram(url: string, body: string, binding = PUSH_BIND
   ;(async () => {
     try {
       ${identity.program}
-      const res = await fetch(${JSON.stringify(url)}, { method: 'POST', headers: ${JSON.stringify({ 'Content-Type': 'application/json', 'agw-js-conv': 'str', ...(credentialToken ? { [CREDENTIAL_MARKER_HEADER]: `${credentialToken}:business` } : {}) })}, body: ${JSON.stringify(body)}, signal: ctl.signal, redirect: 'error' })
+      const res = await fetch(${JSON.stringify(url)}, { method: 'POST', headers: ${JSON.stringify({ 'Content-Type': 'application/json', 'agw-js-conv': 'str', ...(credentialToken ? { [CREDENTIAL_MARKER_HEADER]: `${credentialToken}:business` } : {}) })}, body: ${JSON.stringify(body)}, credentials: 'include', signal: ctl.signal, redirect: 'error' })
       send({ t: 'h', s: res.status, c: res.headers.get('content-type') ?? '' })
       if (!res.body) { send({ t: 'e' }); return }
       reader = res.body.getReader()
@@ -1077,8 +1122,8 @@ export function jsonPageProgram(url: string, body?: string, session = SESSION_VA
     : { 'Content-Type': 'application/json', 'agw-js-conv': 'str' }
   if (credentialToken) headers[CREDENTIAL_MARKER_HEADER] = `${credentialToken}:business`
   const init = body === undefined
-    ? `{ method: 'GET', headers: ${JSON.stringify(credentialToken ? { [CREDENTIAL_MARKER_HEADER]: `${credentialToken}:business` } : {})}, signal: ctl.signal, redirect: 'error' }`
-    : `{ method: 'POST', headers: ${JSON.stringify(headers)}, body: ${JSON.stringify(body)}, signal: ctl.signal, redirect: 'error' }`
+    ? `{ method: 'GET', headers: ${JSON.stringify(credentialToken ? { [CREDENTIAL_MARKER_HEADER]: `${credentialToken}:business` } : {})}, credentials: 'include', signal: ctl.signal, redirect: 'error' }`
+    : `{ method: 'POST', headers: ${JSON.stringify(headers)}, body: ${JSON.stringify(body)}, credentials: 'include', signal: ctl.signal, redirect: 'error' }`
   return `(async () => {
   const ctl = new AbortController()
   ${pageResponseReaderProgram()}

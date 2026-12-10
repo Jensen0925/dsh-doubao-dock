@@ -131,6 +131,36 @@ async function dispatch(kind: 'json' | 'stream', signal?: AbortSignal, onDispatc
 
 const transports = ['json', 'stream'] as const
 
+test.each([
+  { label: 'Doubao Work custom scheme JSON GET', pageUrl: 'doubaowork://doubaowork-chat/chat', kind: 'json-get' },
+  { label: 'Doubao Work custom scheme JSON POST', pageUrl: 'doubaowork://doubaowork-chat/chat', kind: 'json-post' },
+  { label: 'Doubao Work custom scheme stream POST', pageUrl: 'doubaowork://doubaowork-chat/chat', kind: 'stream' },
+  { label: 'Doubao Work chrome scheme JSON GET', pageUrl: 'chrome://doubaowork-chat/chat', kind: 'json-get' },
+  { label: 'Doubao Work chrome scheme JSON POST', pageUrl: 'chrome://doubaowork-chat/chat', kind: 'json-post' },
+  { label: 'Doubao Work chrome scheme stream POST', pageUrl: 'chrome://doubaowork-chat/chat', kind: 'stream' },
+] as const)('$label sends credentials on both cross-origin fetches', async ({ pageUrl, kind }) => {
+  const paths: string[] = []
+  const h = harness({
+    pageUrl,
+    omitRequestCookie: true,
+    storeCookies: () => [{ name: 'sessionid', value: 'jar-account' }],
+    pageFetch: async (url, init) => {
+      paths.push(new URL(url).pathname)
+      assert.equal(init?.credentials, 'include', 'cross-origin work pages must send their page-owned credentials')
+      return new URL(url).pathname === PATHS.identity ? identityResponse(expectedUserId) : new Response('business-result')
+    },
+  })
+
+  let result: unknown
+  if (kind === 'json-get') result = await bridgeJson({ url: businessUrl, port: 9222, expectedUserId })
+  else result = await dispatch(kind === 'stream' ? 'stream' : 'json')
+  assert.deepEqual(result, kind === 'stream' ? 'business-result' : { status: 200, text: 'business-result' })
+  assert.deepEqual(paths, [PATHS.identity, PATHS.quota])
+  assert.equal(h.storeReads(), 2)
+  assert.equal(h.wire.length, 2)
+  for (const request of h.wire) assert.equal(request.headers.Cookie, 'sessionid=jar-account')
+})
+
 test.each(transports)('%s pins a special-origin page jar snapshot to identity and business requests', async kind => {
   const seen: string[] = []
   const h = harness({

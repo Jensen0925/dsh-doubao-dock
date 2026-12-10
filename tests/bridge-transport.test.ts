@@ -94,7 +94,7 @@ test.each(['/im/project/list', '/im/project/create', '/im/message/break_stream_m
     assert.deepEqual(Object.fromEntries(new Headers(init?.headers)), {
       'agw-js-conv': 'str', 'content-type': 'application/json; encoding=utf-8',
     })
-    assert.equal(init?.credentials, undefined, 'the official page retains its own session defaults')
+    assert.equal(init?.credentials, 'include', 'cross-origin client pages must send their own session cookies')
     return new Response(responseText, { status: 403 })
   })
   const result = await liveBridge.json(`https://www.doubao.com${path}`, body, 9222, undefined, 'im')

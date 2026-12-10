@@ -868,12 +868,12 @@ window.__ModuleLoader__.load({
 .dbd-pool-credits>summary strong{font-size:16px;font-weight:650;color:var(--dbd-ink);font-variant-numeric:tabular-nums}
 .dbd-pool-credits>summary svg{align-self:center;width:11px;height:11px;transform:rotate(90deg);transition:transform .15s}
 .dbd-pool-credits[open]>summary svg{transform:rotate(270deg)}
-.dbd-pool-credit-breakdown{position:absolute;top:calc(100% + 8px);right:0;z-index:20;min-width:250px;width:max-content;max-width:calc(100vw - 60px);background:var(--dbd-overlay);border:1px solid var(--dbd-line);border-radius:10px;padding:14px;box-shadow:var(--dbd-shadow-popover);font-size:12px}
+.dbd-pool-credit-breakdown{position:absolute;top:calc(100% + 8px);right:0;z-index:20;min-width:min(250px,calc(100cqi - 28px),calc(100vw - 120px));width:min(360px,calc(100cqi - 28px),calc(100vw - 120px));max-width:min(calc(100cqi - 28px),calc(100vw - 120px));background:var(--dbd-overlay);border:1px solid var(--dbd-line);border-radius:10px;padding:14px;box-shadow:var(--dbd-shadow-popover);font-size:12px}
 .dbd-pool-credit-breakdown h3{font-size:12px;margin-bottom:8px}
 .dbd .dbd-pool-credit-breakdown .dbd-quota-windows{display:flex;flex-direction:column;gap:8px;margin:0}
 .dbd .dbd-pool-credit-breakdown .dbd-quota-window{display:flex;justify-content:space-between;gap:14px;min-width:0;font-size:11px}
 .dbd-pool-credit-breakdown .dbd-quota-window strong{font-size:11px}
-.dbd-pool-credit-breakdown .dbd-description{font-size:10px;margin-top:10px!important}
+.dbd-pool-credit-breakdown .dbd-description{font-size:10px;margin-top:10px!important;overflow-wrap:anywhere}
 .dbd .dbd-pool-credit-breakdown .dbd-quota-error{color:var(--dbd-error)}
 .dbd .dbd-account-tools{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;border:1px dashed var(--dbd-line);border-radius:12px;padding:7px 10px;margin-top:12px}
 .dbd-account-tools-note{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--dbd-muted)}
@@ -1004,7 +1004,7 @@ window.__ModuleLoader__.load({
 .dbd-pool-credits>summary{gap:5px}
 .dbd-pool-credits>summary strong{font-size:14px}
 .dbd-pool-credits .dbd-pool-plan{display:none}
-.dbd-pool-credit-breakdown{min-width:220px}
+.dbd-pool-credit-breakdown{min-width:min(220px,calc(100cqi - 28px),calc(100vw - 120px))}
 .dbd .dbd-account-tools{padding:8px}
 .dbd .dbd-account-tools .dbd-actions{gap:6px}
 .dbd .dbd-account-tools .dbd-btn{padding:4px 10px;font-size:11px}
