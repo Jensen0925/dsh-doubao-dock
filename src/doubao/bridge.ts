@@ -169,7 +169,7 @@ export function describeBridgeState(state: BridgeDiagnosis): string {
     case 'port-foreign':
       return `${port} 已被其他程序占用，或豆包页面尚未加载完成。请关闭占用该端口的程序；若端口确实属于豆包，请重新打开豆包的工作页面后重试。`
     default:
-      return `无法确认签名桥状态：端口与进程探测都没有返回结果。请确认本机允许访问 ${port}，并在诊断页查看最近一次结果。`
+      return `无法确认签名桥状态：端口或进程探测没有及时返回。系统繁忙时可稍后重新发起对话，插件会再次检查并按需启动豆包；也请确认本机允许访问 ${port}，并在诊断页查看最近一次结果。`
   }
 }
 

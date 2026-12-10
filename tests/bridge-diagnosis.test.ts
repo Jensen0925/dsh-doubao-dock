@@ -50,6 +50,8 @@ test('each cause produces a different sentence the user can act on', () => {
   assert.match(notFound, /DOUBAO_DOCK_CLIENT_PATH/)
   assert.match(portOff, /127\.0\.0\.1:9222/)
   assert.match(foreign, /127\.0\.0\.1:9222/)
+  assert.match(failed, /稍后重新发起对话/)
+  assert.match(failed, /再次检查并按需启动豆包/)
   // None of them may claim a request went out when it did not.
   for (const message of messages) assert.doesNotMatch(message, /已发送/)
 })
