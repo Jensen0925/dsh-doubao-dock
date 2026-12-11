@@ -8,7 +8,7 @@ import { createThinkingLoopGuard, thinkingGuardEnabled } from './doubao/thinking
 import { acquireAccountGeneration } from './doubao/generation-queue.js'
 import { getAccountScheduler } from './doubao/request-scheduler.js'
 export { ACCOUNT_GENERATION_QUEUE_LIMIT } from './doubao/generation-queue.js'
-import { buildToolContract, parseToolCalls, validateDeclaredToolCalls, type InboundTool, type EmulatedToolCall } from './doubao/tools.js'
+import { buildToolContract, parseToolCalls, validateDeclaredToolCalls, type InboundTool, type EmulatedToolCall, type ToolCallRejectionReason } from './doubao/tools.js'
 import { imageRoutingRule, nativeImageModel, nativeImageTool, NATIVE_IMAGE_TOOL, providerImageTool } from './doubao/image-routing.js'
 import { isolatedHostTools, TOOL_ISOLATION_RULE, TOOL_POLICY_VERSION } from './doubao/tool-policy.js'
 import { requiresSubscription } from './model-access.js'
@@ -124,6 +124,69 @@ function renderMessage(message: Message, text = flatten(message.content)): strin
     return text || calls ? `[assistant] ${[text, calls].filter(Boolean).join('\n')}` : undefined
   }
   return ['system', 'developer', 'user'].includes(message.role) && text ? `[${message.role}] ${text}` : undefined
+}
+
+const TOOL_REJECTION_LABELS: Record<ToolCallRejectionReason, string> = {
+  'unknown-tool': '工具名未开放',
+  'invalid-json': 'JSON 无效',
+  'schema-mismatch': '参数不符合 schema',
+  'unclosed-fence': '工具围栏未闭合',
+  'malformed-call': '调用结构无效',
+}
+
+function safeToolNames(tools: readonly InboundTool[]): string[] {
+  return [...new Set(tools.flatMap(tool => {
+    const name = tool.type === 'function' ? tool.function?.name : undefined
+    return typeof name === 'string' && name ? [name.replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 80)] : []
+  }))]
+}
+
+/** Build a bounded repair prompt without carrying the rejected model payload forward. */
+function correctedToolPrompt(
+  prompt: string,
+  tools: readonly InboundTool[],
+  reasons: readonly ToolCallRejectionReason[],
+  rejectedToolNames: readonly string[],
+): string | undefined {
+  const candidates = tools.filter(tool => tool.type === 'function'
+    && typeof tool.function?.name === 'string'
+    && tool.function.name !== NATIVE_IMAGE_TOOL
+    && !providerImageTool(tool.function.name))
+  if (!candidates.length) return undefined
+  const reasonSet = new Set(reasons)
+  const selected = reasonSet.size === 1 && reasonSet.has('schema-mismatch') && rejectedToolNames.length
+    ? candidates.filter(tool => rejectedToolNames.includes(tool.function?.name ?? ''))
+    : candidates
+  if (!selected.length) return undefined
+  let schemas: string
+  try {
+    schemas = JSON.stringify(selected.map(tool => ({ name: tool.function?.name, parameters: tool.function?.parameters ?? { type: 'object', properties: {} } })))
+  } catch { return undefined }
+  const names = safeToolNames(candidates).join('、') || '无'
+  const categories = [...new Set(reasons)].map(reason => TOOL_REJECTION_LABELS[reason] ?? '工具调用无效').join('、') || '工具调用无效'
+  const correction = [
+    '[本轮工具调用纠正]',
+    `上一条完整回复中的工具调用因以下类别被拒绝，且尚未交给 Harness 执行：${categories}。`,
+    '请忽略此前生成的参数内容，重新根据本轮任务和下方可用工具定义生成一个符合声明的调用。只输出一个 doubao-tool 代码围栏，不要复述此前回复或参数，也不要附加解释。',
+    `本轮开放工具名：${names}`,
+    `完整参数 schema（JSON）：${schemas}`,
+  ].join('\n')
+  const result = `${prompt}\n\n${correction}`
+  return Buffer.byteLength(result, 'utf8') <= DOUBAO_PROMPT_MAX_BYTES ? result : undefined
+}
+
+function invalidToolCallError(
+  reasons: readonly ToolCallRejectionReason[],
+  tools: readonly InboundTool[],
+  corrected: boolean,
+): DoubaoError {
+  const categories = [...new Set(reasons)].map(reason => TOOL_REJECTION_LABELS[reason] ?? '工具调用无效')
+  const names = safeToolNames(tools)
+  const visibleNames = names.slice(0, 24)
+  const openTools = visibleNames.length ? visibleNames.join('、') + (names.length > visibleNames.length ? `（另有 ${names.length - visibleNames.length} 个）` : '') : '无'
+  const detail = categories.length ? categories.join('、') : '工具调用无效'
+  const retry = corrected ? '已尝试一次纠正仍未通过。' : '本轮未能安全纠正。'
+  return new DoubaoError(`工具调用校验失败（${detail}）；本轮开放工具：${openTools}。${retry}请重试，或检查工具声明后用 /compact 或新会话再试。`, 'INVALID_TOOL_CALL', 422)
 }
 
 /** Hash only transport-visible semantics, retaining tool identities for result pairing. */
@@ -452,6 +515,7 @@ export class DoubaoAdapter extends LlmAdapterBase {
       let ended = false
       let localCalls: EmulatedToolCall[] = []
       let retriedFresh = false
+      let toolCorrectionUsed = false
       let generatedInternally = false
       let calls: EmulatedToolCall[] = []
       const images: DoubaoImage[] = []
@@ -523,6 +587,7 @@ export class DoubaoAdapter extends LlmAdapterBase {
             break
           } catch (error) {
             const retryable = !retriedFresh && startedWithContinuation && sessionId !== undefined && conversation !== undefined && !options.signal?.aborted
+              && !toolCorrectionUsed
               && error instanceof WorkRequestError && error.code === 'INVALID_REQUEST'
               && error.upstreamCode === 710020202 && error.promptBytes <= DOUBAO_PROMPT_MAX_BYTES
               && !receivedOutput && !textBlock && !reasoningBlock && !pendingText && !localCalls.length && !images.length && !ended
@@ -548,9 +613,34 @@ export class DoubaoAdapter extends LlmAdapterBase {
         if (!ended) throw new DoubaoError('工作响应未完成，未执行模型提出的工具调用。', 'STREAM_CLOSED', 502)
         if (compaction && images.length && !textBlock) throw new DoubaoError('上下文压缩未返回文本摘要。', 'EMPTY_RESPONSE', 502)
         const parsed = takePendingText()
-        yield* emitText(parsed.text)
         const checkedNative = validateDeclaredToolCalls(localCalls, tools)
-        if (parsed.rejectedCalls || checkedNative.rejected) throw new DoubaoError('工具调用不在本轮开放列表内，或参数不符合声明；本批调用均未执行。', 'INVALID_TOOL_CALL', 422)
+        if (parsed.rejectedCalls || checkedNative.rejected) {
+          const parsedReasons = parsed.rejectedReasons ?? []
+          const parsedToolNames = parsed.rejectedToolNames ?? []
+          const rejectionReasons = [...new Set([...parsedReasons, ...checkedNative.rejectedReasons])]
+          const canCorrect = parsed.rejectedCalls && !checkedNative.rejected && !localCalls.length
+            && !toolCorrectionUsed && !generatedInternally && !imageTurn && !compaction && !images.length
+            && !parsedReasons.includes('unknown-tool')
+            && !parsed.calls.some(call => call.name === NATIVE_IMAGE_TOOL || providerImageTool(call.name))
+          const correction = canCorrect ? correctedToolPrompt(fullPrompt(), tools, parsedReasons, parsedToolNames) : undefined
+          if (correction) {
+            // The rejected call never left this adapter. Replay only Host history
+            // and the bounded schema guidance, clearing the cloud-side reply.
+            toolCorrectionUsed = true
+            incremental = false
+            prompt = correction
+            pendingText = ''
+            fenceSeen = false
+            textAtLineStart = true
+            ended = false
+            localCalls = []
+            images.length = 0
+            continue
+          }
+          yield* emitText(parsed.text)
+          throw invalidToolCallError(rejectionReasons, tools, toolCorrectionUsed)
+        }
+        yield* emitText(parsed.text)
         // Native local-command handoff wins to avoid executing the same action twice.
         calls = localCalls.length ? checkedNative.calls : parsed.calls
         const internalCalls = [...localCalls, ...parsed.calls].filter(call => call.name === NATIVE_IMAGE_TOOL)
@@ -624,7 +714,7 @@ export class DoubaoAdapter extends LlmAdapterBase {
         yield { type: 'block-end', index, block: { type: 'tool-call', id: call.id, name: call.name, arguments: call.arguments } }
       }
       options.signal?.throwIfAborted()
-      if (sessionId && conversation && !generatedInternally) {
+      if (sessionId && conversation && !generatedInternally && !toolCorrectionUsed) {
         const assistantHashes = projectMessages([{ role: 'assistant', content: assistant }]).map(message => message.hash)
         const messageHashes = [...context.messageHashes, ...assistantHashes]
         const { context: _oldContext, ...cursor } = conversation

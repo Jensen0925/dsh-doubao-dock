@@ -246,6 +246,75 @@ test('undeclared tools are rejected, and truncated streams never dispatch tool c
   assert.ok(last?.type === 'finish' && last.reason.failure?.code === 'STREAM_CLOSED')
 })
 
+test('tool parser reports bounded rejection categories without exposing rejected arguments', () => {
+  const fence = String.fromCharCode(96).repeat(3) + 'doubao-tool\n'
+  const declared = [{ type: 'function', function: { name: 'read_file', parameters: tools[0]!.parameters } }]
+  const cases = [
+    { text: fence + 'not-json\n' + String.fromCharCode(96).repeat(3), reason: 'invalid-json' },
+    { text: fence + '{"name":"unknown","arguments":{}}\n' + String.fromCharCode(96).repeat(3), reason: 'unknown-tool' },
+    { text: fence + '{"name":"read_file","arguments":{}}\n' + String.fromCharCode(96).repeat(3), reason: 'schema-mismatch' },
+    { text: fence + '{"name":"read_file","arguments":{"path":"secret"', reason: 'unclosed-fence' },
+  ] as const
+  for (const scenario of cases) {
+    const parsed = parseToolCalls(scenario.text, declared)
+    assert.equal(parsed.rejectedCalls, true)
+    assert.deepEqual(parsed.rejectedReasons, [scenario.reason])
+    assert.doesNotMatch(parsed.text, /secret|unknown|"arguments"/)
+  }
+})
+
+test('empty explicit tool batches are rejected instead of becoming silent success', () => {
+  const declared = [{ type: 'function', function: { name: 'read_file', parameters: tools[0]!.parameters } }]
+  const parsed = parseToolCalls('```doubao-tool\n[]\n```', declared)
+  assert.deepEqual(parsed.calls, [])
+  assert.equal(parsed.rejectedCalls, true)
+  assert.deepEqual(parsed.rejectedReasons, ['malformed-call'])
+})
+
+test('tool schema constraints fail closed or are enforced instead of being ignored', () => {
+  const declared = [{ type: 'function', function: {
+    name: 'strict_schema',
+    parameters: { type: 'object', properties: {
+      path: { type: 'string', pattern: '^safe/' },
+      tags: { type: 'array', uniqueItems: true, items: { type: 'string' } },
+    }, required: ['path'], additionalProperties: false },
+  } }]
+  const invalidPath = parseToolCalls('```doubao-tool\n{"name":"strict_schema","arguments":{"path":"../secret","tags":["a"]}}\n```', declared)
+  assert.equal(invalidPath.rejectedCalls, true)
+  const duplicateTags = parseToolCalls('```doubao-tool\n{"name":"strict_schema","arguments":{"path":"safe/file","tags":["a","a"]}}\n```', declared)
+  assert.equal(duplicateTags.rejectedCalls, true)
+
+  const unsupported = [{ type: 'function', function: {
+    name: 'unsupported_schema',
+    parameters: { type: 'object', properties: { value: { type: 'string', not: { type: 'string' } } } },
+  } }]
+  const rejectedSchema = parseToolCalls('```doubao-tool\n{"name":"unsupported_schema","arguments":{"value":"x"}}\n```', unsupported)
+  assert.equal(rejectedSchema.rejectedCalls, true)
+
+  for (const parameters of [
+    { type: 42 },
+    { type: 'object', minItems: -1 },
+    { type: 'object', properties: { value: { type: 'string', format: 'email' } } },
+    { type: 'object', $ref: '#/$defs/value', $defs: { value: { type: 'string' } } },
+  ]) {
+    const malformed = [{ type: 'function', function: { name: 'malformed_schema', parameters } }]
+    const result = parseToolCalls('```doubao-tool\n{"name":"malformed_schema","arguments":{}}\n```', malformed)
+    assert.equal(result.rejectedCalls, true, JSON.stringify(parameters))
+  }
+
+  const tuples = [{ type: 'function', function: { name: 'tuple', parameters: {
+    type: 'object', properties: { value: { type: 'array', prefixItems: [{ type: 'string' }, { type: 'integer' }], items: false } },
+  } } }]
+  assert.equal(parseToolCalls('```doubao-tool\n{"name":"tuple","arguments":{"value":["x"]}}\n```', tuples).rejectedCalls, false)
+  assert.equal(parseToolCalls('```doubao-tool\n{"name":"tuple","arguments":{"value":["x",2]}}\n```', tuples).rejectedCalls, false)
+  assert.equal(parseToolCalls('```doubao-tool\n{"name":"tuple","arguments":{"value":["x",2,true]}}\n```', tuples).rejectedCalls, true)
+
+  const noMatch = [{ type: 'function', function: { name: 'no_match', parameters: {
+    type: 'object', properties: { value: { type: 'array', contains: false } },
+  } } }]
+  assert.equal(parseToolCalls('```doubao-tool\n{"name":"no_match","arguments":{"value":[1]}}\n```', noMatch).rejectedCalls, true)
+})
+
 test('strict tool schemas reject prototype keys and inherited required names', () => {
   const declared = [{ type: 'function', function: {
     name: 'strict_tool',

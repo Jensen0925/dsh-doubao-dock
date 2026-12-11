@@ -718,10 +718,12 @@ async function guardPageCredentials(cdp: Cdp, url: string, token: string, requir
   let identitySeen = false, businessSeen = false, released = false, closed = false, failure: Error | undefined
   let binding: BridgeCredentialBinding | undefined
   const pending = new Set<string>()
-  const loginCookies = (cookie: string, source: 'request' | 'store' = 'request'): string | undefined => {
-    const pairs = cookie.split(';').map(value => value.trim()).filter(value => /^(?:sessionid(?:_ss)?|sid_guard|sid_tt|uid_tt(?:_ss)?)=/i.test(value))
-      .filter(value => source === 'request' || !/^sid_guard=/i.test(value)).sort()
-    if (!pairs.some(value => /^(?:sessionid(?:_ss)?|sid_guard|sid_tt)=\S+$/i.test(value))) return undefined
+  const loginCookies = (cookie: string): string | undefined => {
+    // sid_guard includes expiry metadata and can refresh after the identity
+    // response without changing accounts. Compare stable login cookies for
+    // both sources; the complete verified Cookie is still pinned at dispatch.
+    const pairs = cookie.split(';').map(value => value.trim()).filter(value => /^(?:sessionid(?:_ss)?|sid_tt|uid_tt(?:_ss)?)=/i.test(value)).sort()
+    if (!pairs.some(value => /^(?:sessionid(?:_ss)?|sid_tt)=\S+$/i.test(value))) return undefined
     return createHash('sha256').update(pairs.join(';')).digest('hex')
   }
   /**
@@ -729,11 +731,9 @@ async function guardPageCredentials(cdp: Cdp, url: string, token: string, requir
    * fall back to another profile / the default Storage context: its credentials
    * need not belong to the page whose official hook signs this operation.
    *
-   * `sid_guard` is deliberately excluded here. It carries the session's expiry
-   * and is legitimately refreshed mid-turn; hashing it would turn a rotation
-   * into a false account mismatch while the account never changed. The
-   * request-carried fingerprint above keeps it, because there it is exact
-   * evidence rather than a derived one.
+   * `sid_guard` is deliberately excluded from the comparison for both cookie
+   * sources. Its expiry can refresh mid-turn without an account change. The
+   * full server-verified snapshot, including sid_guard, remains pinned.
    */
   const storeCredentials = async (requestUrl: string): Promise<{ cookie: string; fingerprint: string } | undefined> => {
     try {
@@ -759,7 +759,7 @@ async function guardPageCredentials(cdp: Cdp, url: string, token: string, requir
       }
       const cookie = pairs.join('; ')
       if (cookie.length > 131_072) return undefined
-      const fingerprint = loginCookies(cookie, 'store')
+      const fingerprint = loginCookies(cookie)
       return fingerprint === undefined ? undefined : { cookie, fingerprint }
     } catch { return undefined }
   }
