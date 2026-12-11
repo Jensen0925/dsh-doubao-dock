@@ -11,7 +11,7 @@ import { ACCOUNT_BACKUP_FORMAT, ACCOUNT_IMPORT_MAX_BYTES, InputError, object, te
 import { DEFAULT_CONTEXT_WINDOW } from './model-context.js'
 import { requiresSubscription } from './model-access.js'
 import type { Account, AccountBackup, AccountRequestStatus, ActivityItem, ActivityMetadata, CheckinCheck, CheckinStatus, Health, ModelConfig, QuotaSummary, SessionIdentity, VerifiedAccountImport } from './types.js'
-export const VERSION='0.7.4'
+export const VERSION='0.7.5'
 export const ROUTE_PREFIX='/plugins/dsh-doubao-dock'
 export const CHECKIN_TIMEZONE='Asia/Shanghai'
 export const ACCOUNT_CHECK_INTERVAL_MS=24*60*60*1000
