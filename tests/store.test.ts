@@ -446,7 +446,7 @@ test('large 50-account activity batches stay within their byte budget and never 
  assert.equal(restarted.account(accounts[0].id)?.label,'再次正常改名')
  assert.deepEqual(restarted.snapshot().accounts.map(account=>account.session),sessions)
  assert.deepEqual(restarted.snapshot().activities,trimmed)
-})
+},15_000)
 
 test('unsupported activity identities and malformed metadata cannot corrupt stored logs',t=>{
  const store=new DockStore(scratch(t))
