@@ -98,7 +98,7 @@ test.each([
   assert.ok(!chunks.some(chunk => chunk.type === 'tool-call-delta' || chunk.type === 'block-end' && chunk.block.type === 'tool-call'))
   const last = chunks.at(-1)
   assert.ok(last?.type === 'finish' && last.reason.kind === 'error' && last.reason.failure?.code === scenario.code)
-  assert.deepEqual(paths, [PATHS.chat])
+  assert.deepEqual(paths, scenario.name === 'invalid declared arguments' ? [PATHS.chat, PATHS.chat] : [PATHS.chat])
 })
 
 test.each(['```doubao-tool', '```doubao-tool\n{"name":"read_file","arguments":{"path":"unfinished.ts"}}'])('a terminal reply with an unfinished tool fence fails without exposing the call: %s', async fence => {

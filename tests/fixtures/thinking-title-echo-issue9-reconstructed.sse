@@ -1,0 +1,21 @@
+: Reconstructed from issue #9's recorded three-block sequence; not a captured SSE response.
+id: reconstructed-1
+event: STREAM_CHUNK
+data: {"block_type":10040,"block_id":"thinking","parent_id":"","content":{"thinking_block":{"finish_title":"明确回复要求"}}}
+
+id: reconstructed-2
+event: STREAM_CHUNK
+data: {"block_type":10040,"block_id":"thinking","parent_id":"","content":{"text_block":{"summary":"明确回复要求"}}}
+
+id: reconstructed-3
+event: STREAM_CHUNK
+data: {"block_type":10040,"block_id":"thinking","parent_id":"","is_finish":true,"content":{"text_block":{"summary":"明确回复要求"}}}
+
+id: reconstructed-4
+event: STREAM_CHUNK
+data: {"block_type":10000,"block_id":"answer","parent_id":"","is_finish":true,"content":{"text_block":{"text":"OK"}}}
+
+id: reconstructed-5
+event: SSE_REPLY_END
+data: {"end_type":3}
+

@@ -12,7 +12,7 @@ const model = { id: 'audit-model', name: '测试模型', modelItemKey: 'audit-mo
 function fixture(t: TestContext, client: Record<string, unknown> = {}) {
   const directory = mkdtempSync(join(tmpdir(), 'doubao-audit-')), store = new DockStore(directory)
   const { id } = store.saveSession(session, { userId: 'audit-user', nickname: '原昵称' }, '离线账号', 'browser')
-  const options: ServiceOptions = { store, createClient: () => client as unknown as DoubaoClient }
+  const options: ServiceOptions = { store, accountSwitchSupported: true, createClient: () => client as unknown as DoubaoClient }
   const service = new DockService(options)
   t.onTestFinished(async () => { await service.dispose(); rmSync(directory, { recursive: true, force: true }) })
   return { store, service, id }

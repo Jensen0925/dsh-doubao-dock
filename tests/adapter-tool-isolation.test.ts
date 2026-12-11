@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { createDoubaoAdapter, type AdapterDeps, type GenerateOptions, type HostChunk } from '../src/adapter.js'
 import { MemoryConversationStore } from '../src/conversations.js'
-import { DoubaoClient, type WorkChatOptions, type WorkStreamEvent } from '../src/doubao/client.js'
+import { DoubaoClient, DoubaoError, type WorkChatOptions, type WorkStreamEvent } from '../src/doubao/client.js'
 import type { Account, ModelConfig } from '../src/types.js'
 
 const session = { cookie: 'sessionid=offline-tool-isolation', userAgent: 'Offline', capturedAt: '2026-12-07' }
@@ -125,6 +125,93 @@ test.each(['workbuddy_draw_video', 'codebuddy_ask', 'new_plugin_tool', 'run_code
 test('native calls also validate the allowed tool parameter schema', async () => {
   const f = fixture(async function* () { yield { toolCalls: [call('read', {})], handoff: true } })
   assertRejected(await collect(f.adapter.stream({ ...base, tools: [tool('read')] })))
+  assert.equal(f.requests.length, 1, 'native handoffs are validated without automatic replay')
+})
+
+test('a rejected text call is corrected once with the full schema and leaves no false prefix proof', async () => {
+  const parameters = {
+    type: 'object',
+    properties: { config: { type: 'object', properties: {
+      mode: { type: 'string', enum: ['safe', 'strict'], description: '运行模式' },
+      level: { type: 'integer', minimum: 2, maximum: 9 },
+    }, required: ['mode', 'level'], additionalProperties: false } },
+    required: ['config'], additionalProperties: false,
+    $defs: { explanation: { description: 'DEEP_SCHEMA_DETAIL '.repeat(80) } },
+  }
+  const richTool = { name: 'read', description: 'Read using the declared settings', parameters }
+  let count = 0
+  const f = fixture(async function* (prompt, options) {
+    count++
+    if (count === 1) {
+      yield { conversation: { conversationId: 'repair-cloud', sectionId: 'section-1', messageIndex: 1 } }
+      yield { text: '我先检查工具参数。\n' + fence('read', { config: { mode: 'invalid', level: 1 }, secret: 'rejected-secret' }) }
+    } else if (count === 2) {
+      assert.equal(options.conversation?.conversationId, 'repair-cloud')
+      assert.equal(options.clearContext, true)
+      assert.ok(prompt.includes(JSON.stringify(parameters)), 'repair request includes the complete schema')
+      assert.match(prompt, /参数不符合 schema/)
+      assert.doesNotMatch(prompt, /rejected-secret|"level":1/)
+      yield { conversation: { conversationId: 'repair-cloud', sectionId: 'section-2', messageIndex: 2 } }
+      yield { text: fence('read', { config: { mode: 'safe', level: 4 } }) }
+    } else {
+      assert.equal(options.clearContext, true, 'the corrected cloud exchange is not treated as Host history')
+      assert.match(prompt, /完成工作区任务。/)
+      assert.match(prompt, /修复结果/)
+      yield { conversation: { conversationId: 'repair-cloud', sectionId: 'section-3', messageIndex: 3 } }
+      yield { text: '已检查。' }
+    }
+    yield { done: true }
+  })
+  const first = await collect(f.adapter.stream({ ...base, tools: [richTool] }))
+  assert.equal(callsOf(first).length, 1)
+  assert.deepEqual(JSON.parse(String(callsOf(first)[0]?.arguments)), { config: { mode: 'safe', level: 4 } })
+  assert.equal(f.requests.length, 2)
+  assert.match(textOf(first), /我先检查工具参数。/)
+  assert.doesNotMatch(textOf(first), /rejected-secret|工具调用未执行/)
+  assert.equal(f.conversations.get(base.sessionId!, account)?.context, undefined)
+
+  const callId = String(callsOf(first)[0]?.id)
+  const reply = { role: 'assistant', content: first.flatMap(chunk => chunk.type === 'block-end' ? [chunk.block] : []) }
+  const next = await collect(f.adapter.stream({ ...base, tools: [richTool], messages: [...base.messages!, reply, { role: 'tool', toolCallId: callId, content: '修复结果' }, { role: 'user', content: '继续。' }] }))
+  assert.deepEqual(next.at(-1), { type: 'finish', reason: { kind: 'stop' } })
+  assert.equal(f.requests.length, 3)
+})
+
+test('a second rejection is categorized, exposes only open tool names, and dispatches nothing', async () => {
+  let count = 0
+  const f = fixture(async function* () {
+    count++
+    yield { conversation: { conversationId: 'repair-failed-cloud', messageIndex: count } }
+    yield { text: count === 1 ? fence('read', { value: 42, secret: 'private-first-argument' }) : fence('outside_tool', { value: 'private-second-argument' }) }
+    yield { done: true }
+  })
+  const chunks = await collect(f.adapter.stream({ ...base, tools: [tool('read')] }))
+  assert.equal(f.requests.length, 2)
+  assert.deepEqual(callsOf(chunks), [])
+  assert.doesNotMatch(textOf(chunks), /private-first-argument|private-second-argument|doubao-tool/)
+  const terminal = chunks.at(-1)
+  assert.ok(terminal?.type === 'finish' && terminal.reason.kind === 'error')
+  assert.equal(terminal.reason.failure?.code, 'INVALID_TOOL_CALL')
+  assert.match(terminal.reason.failure?.message ?? '', /工具名未开放/)
+  assert.match(terminal.reason.failure?.message ?? '', /本轮开放工具：read/)
+  assert.match(terminal.reason.failure?.message ?? '', /已尝试一次纠正仍未通过/)
+})
+
+test.each(['unfinished', 'cancelled', 'timeout'] as const)('%s tool response never starts a correction request', async state => {
+  const controller = new AbortController()
+  const f = fixture(async function* () {
+    yield { text: fence('read', { value: 'offline' }) }
+    if (state === 'cancelled') {
+      controller.abort()
+      yield { done: true }
+    } else if (state === 'timeout') throw new DoubaoError('offline timeout', 'TIMEOUT', 504)
+  })
+  const chunks = await collect(f.adapter.stream({ ...base, signal: controller.signal, tools: [tool('read')] }))
+  assert.equal(f.requests.length, 1)
+  assert.deepEqual(callsOf(chunks), [])
+  const terminal = chunks.at(-1)
+  assert.ok(terminal?.type === 'finish' && terminal.reason.kind === (state === 'cancelled' ? 'aborted' : 'error'))
+  assert.equal(terminal.reason.failure?.code, state === 'cancelled' ? 'ABORTED' : state === 'timeout' ? 'TIMEOUT' : 'STREAM_CLOSED')
 })
 
 test.each(['text', 'native', 'native-valid-text-invalid', 'text-valid-native-invalid'] as const)('a mixed valid and forbidden %s batch dispatches nothing', async source => {

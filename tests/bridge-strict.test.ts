@@ -77,6 +77,26 @@ test.each(operations)('strict %s uses a fresh client without an unsigned probe o
   for (const request of f.state.requests.filter(request => request.path.startsWith('/im/'))) assert.equal(request.protocol, 'im')
 })
 
+test('manual model discovery prepares the signing bridge before reading the catalog', async () => {
+  const f = fixture()
+  const result = await f.client().listModels({ prepareBridge: true })
+  assert.equal((result as ModelConfig[])[0].modelItemKey, model.modelItemKey)
+  assert.equal(f.state.ensured, 1)
+  assert.equal(f.state.checked, 1)
+  assert.deepEqual(f.state.requests.map(request => request.path), [PATHS.models])
+  assert.equal(f.state.direct, 0)
+})
+
+test('manual quota refresh prepares the signing bridge before reading the allowance', async () => {
+  const f = fixture()
+  const result = await f.client().getQuota({ prepareBridge: true })
+  assert.equal(result.available, 97)
+  assert.equal(f.state.ensured, 1)
+  assert.equal(f.state.checked, 1)
+  assert.deepEqual(f.state.requests.map(request => request.path), [PATHS.quota])
+  assert.equal(f.state.direct, 0)
+})
+
 test.each(operations.flatMap(operation => (['unavailable', 'other-account', 'invalid-identity'] as const).map(failure => ({ operation, failure }))))(
   'strict $operation stops locally for $failure and never falls back to unsigned transport', async ({ operation, failure }) => {
     const f = fixture()

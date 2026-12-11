@@ -1,6 +1,6 @@
 import { test, vi } from 'vitest'
 import assert from 'node:assert/strict'
-import { existsSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { CheckinRequestError, DOUBAO_PROMPT_MAX_BYTES, DoubaoClient, DoubaoError, WorkRequestError, WorkRiskDiagnosticError, formatWorkRequestError, formatWorkRiskDiagnostics, type WorkStreamEvent } from '../src/doubao/client.js'
@@ -338,6 +338,18 @@ test('initial notify text, incremental answer, public reasoning and final split 
   const events = await collect(client.streamWorkChat('hi', { model }))
   assert.equal(events.map(event => event.text ?? '').join(''), '你好')
   assert.equal(events.map(event => event.reasoning ?? '').join(''), '摘要')
+  assert.deepEqual(events.at(-1), { done: true })
+})
+
+test('issue 9 reconstructed raw SSE replay exercises title-echo suppression through the stream parser', async () => {
+  const raw = readFileSync(new URL('./fixtures/thinking-title-echo-issue9-reconstructed.sse', import.meta.url), 'utf8')
+  const client = new DoubaoClient({ session, requestForTests: async url => {
+    assert.equal(path(url), PATHS.chat)
+    return new Response(raw, { headers: { 'content-type': 'text/event-stream' } })
+  } })
+  const events = await collect(client.streamWorkChat('hi', { model, requestMode: 'chat' }))
+  assert.equal(events.map(event => event.text ?? '').join(''), 'OK')
+  assert.equal(events.map(event => event.reasoning ?? '').join(''), '明确回复要求\n\n')
   assert.deepEqual(events.at(-1), { done: true })
 })
 

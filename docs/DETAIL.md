@@ -20,9 +20,9 @@ Chrome or Edge must be installed **on the machine running the plugin**. Sign-in 
 
 ## Accounts, credits, and check-in
 
-Add, rename, switch, or remove accounts; expand credit balances for allowance details, or import a backup and export all accounts from the bottom toolbar. The credits panel beside the message input can refresh all accounts, switch manually, or open settings. **Balances are query snapshots, not real-time bills.** Unavailable balances appear as `—`.
+Add, rename, switch, or remove accounts; expand credit balances for allowance details, or import a backup and export all accounts from the bottom toolbar. The credits panel beside the message input shows cached balances and can refresh the current account, switch manually, or open settings. **Balances are query snapshots, not real-time bills.** Unavailable balances appear as `—`.
 
-**Cross-account failover is unavailable in production**, and its switch is disabled. After changing the local account selection, sign in to that same account in the official client before conversations or allowance queries; a mismatch stops locally. Check-in uses isolated browsers. Pool screenshots use mock transports and do not establish multi-account signing support. Model-test batches bind their initial account and session version and stop remaining requests if either changes.
+**Cross-account failover is unavailable in production**, and its switch is disabled. Account checks and credit refreshes query only the account currently selected in the plugin; other saved accounts keep their cached results. After changing the local account selection, sign in to that same account in the official client before conversations or allowance queries; a mismatch stops locally. Check-in uses isolated browsers. Only isolated transports that explicitly support per-account signing retain checks and credit refreshes for all accounts; pool screenshots use mock transports and do not establish multi-account signing support. Model-test batches bind their initial account and session version and stop remaining requests if either changes.
 
 If a complete backup exceeds 2 MiB, the page offers an account selector and **Export selected account** so each file can be saved and imported separately.
 

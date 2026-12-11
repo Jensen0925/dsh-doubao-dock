@@ -1086,6 +1086,44 @@ test('single-signer deployments disable unsupported automatic account switching 
   assert.equal(app.find(node => node.type === 'h2' && app.textOf(node) === '账号池'), undefined)
 })
 
+test('single-signer opening checks ignore an expired backup when the selected account is fresh', async () => {
+  const now = Date.parse('2026-12-03T04:00:00.000Z')
+  class ClockDate extends Date { static now() { return now } }
+  const state = { ...manualCheckinState(), accountSwitchSupported: false }
+  state.accounts[0].health = { state: 'available', checkedAt: new Date(now).toISOString() }
+  state.accounts[0].checkinCheck = { date: checkinDay(now), checkedAt: new Date(now).toISOString(), status: 'pending' }
+  state.accounts[1].health = { state: 'available', checkedAt: new Date(now - 25 * 60 * 60 * 1000).toISOString() }
+  state.accounts[1].checkinCheck = { date: checkinDay(now), checkedAt: new Date(now).toISOString(), status: 'pending' }
+  const app = modelPageHarness(state, () => { assert.fail('a stale unselected account must not trigger the signer check') }, { Date: ClockDate })
+  onTestFinished(() => app.unmount()); await app.flush()
+  assert.equal(app.requests.some(call => call.path === '/accounts/check'), false)
+})
+
+test('single-signer opening and manual checks target only the selected account', async () => {
+  const state = { ...manualCheckinState(), accountSwitchSupported: false, activeAccountId: 'b' }
+  delete state.accounts[0].quota
+  delete state.accounts[1].quota
+  const checkBodies = []
+  const app = modelPageHarness(state, (path, options) => {
+    assert.equal(path, '/accounts/check')
+    checkBodies.push(JSON.parse(options.body))
+    return { ok: true, id: 'b', checks: [] }
+  })
+  onTestFinished(() => app.unmount()); await app.flush()
+  assert.deepEqual(checkBodies, [{ automatic: true, id: 'b' }])
+  assert.ok(app.button('检查当前账号'))
+  assert.equal(app.button('检查全部账号'), undefined)
+  assert.ok(app.button('刷新当前账号额度'))
+  assert.match(app.text, /账号检查和额度刷新仅查询当前所选账号/)
+  assert.match(quotaText(app, 'a'), /先切换到此账号，再点击「刷新当前账号额度」/)
+  assert.match(quotaText(app, 'b'), /请点击「刷新当前账号额度」重试/)
+  assert.ok(app.find(node => node.props?.className === 'dbd-checkin-pill' && node.props.title === '请先切换到此账号，再点击「检查当前账号」查询今日签到状态'))
+  assert.ok(app.find(node => node.props?.className === 'dbd-checkin-pill' && node.props.title === '点击「检查当前账号」查询今日签到状态'))
+  assert.match(app.text, /自动检查仅查询当前账号的登录、额度和今日签到状态/)
+  await app.button('检查当前账号').props.onClick(); await app.flush()
+  assert.deepEqual(checkBodies, [{ automatic: true, id: 'b' }, { id: 'b' }])
+})
+
 test('a model-test batch keeps its original account when another view changes the current selection', async () => {
   const state = loggedInModels([{ ...model, id: 'first', name: '第一项' }, { ...model, id: 'second', name: '第二项' }])
   state.accounts.push({ id: 'b', label: '备用账号' })
@@ -2486,6 +2524,21 @@ test.each(['failed', 'unavailable'])('unified check-in %s keeps cached balances 
   assert.equal(app.confirmations.length, 0)
   assert.equal(app.requests.filter((call) => call.path === '/checkin/all').length, 2)
   assert.equal(app.requests.filter((call) => call.path === '/checkin' || call.path === '/checkin/settings').length, 0)
+})
+
+test('single-signer composer labels its refresh as current-account credits', async () => {
+  const state = { ...manualCheckinState(), accountSwitchSupported: false }
+  const app = pageHarness(async path => {
+    if (path === '/state') return structuredClone(state)
+    if (path === '/quota') return { accountId: 'a', quota: structuredClone(state.accounts[0].quota) }
+    throw new Error(path)
+  }, null, ui => ui.ComposerAccountChip({ useProjection: () => ({ next: { provider: 'doubao' } }) }))
+  onTestFinished(() => app.unmount()); await app.flush()
+  app.find(node => node.props?.['aria-haspopup'] === 'dialog').props.onClick(); await app.flush()
+  const refresh = app.find(node => node.props?.['aria-label'] === '刷新当前账号积分')
+  assert.ok(refresh)
+  assert.equal(refresh.props.title, '刷新当前账号积分')
+  assert.equal(app.find(node => node.props?.['aria-label'] === '刷新所有账号积分'), undefined)
 })
 
 test('composer survives leaving and returning to Doubao during a pending quota refresh without exposing check-in controls', async () => {

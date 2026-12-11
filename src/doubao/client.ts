@@ -609,7 +609,7 @@ export class DoubaoClient {
     if (!this.bridgeEnabled || !this.bridgeTransport) throw new DoubaoError('签名桥已关闭，已停止全部豆包账号请求。请启用签名桥后重试。', 'BRIDGE_DISABLED', 409, undefined, true)
   }
 
-  /** Only foreground generation may start or ask to restart the official client. */
+  /** Only interactive foreground operations may start or ask to restart the official client. */
   private async prepareBridge(parent?: AbortSignal): Promise<void> {
     if (this.requestForTests) return
     this.assertSignerEnabled()
@@ -972,8 +972,8 @@ export class DoubaoClient {
     }
   }
 
-  private async readonly<T>(callback: (signal: AbortSignal) => Promise<T>): Promise<T> {
-    const life = this.lifecycle(undefined, Math.min(this.timeoutMs, 20_000))
+  private async readonly<T>(callback: (signal: AbortSignal) => Promise<T>, parent?: AbortSignal): Promise<T> {
+    const life = this.lifecycle(parent, Math.min(this.timeoutMs, 20_000))
     try { const result = await callback(life.signal); this.assertCurrent(); return result }
     catch (error) { throw this.failure(error, life) }
     finally { life.stop() }
@@ -991,19 +991,31 @@ export class DoubaoClient {
     })
   }
 
-  async listModels(): Promise<ModelConfig[]> {
+  /**
+   * Load the work-model catalog.
+   *
+   * Background refreshes (for example immediately after login) must remain
+   * passive: they may only use an already-running signing bridge.  A manual
+   * refresh from the settings page is an explicit foreground action, so it may
+   * prepare the bridge and, when necessary, ask to restart a running client
+   * without a debugging port.  Keeping this choice at the client boundary
+   * avoids making every account API interactive.
+   */
+  async listModels(options: { prepareBridge?: boolean; signal?: AbortSignal } = {}): Promise<ModelConfig[]> {
+    if (options.prepareBridge) await this.prepareBridge(options.signal)
     return this.readonly(async signal => {
       const models = parseModels(await this.json(PATHS.models, { language_code: 'zh', bot_id: DEFAULT_BOT_ID }, signal))
       if (!models.length) throw new DoubaoError('豆包暂未返回工作模型目录，请稍后刷新，或在豆包官方页面确认账号是否可使用工作模式。', 'DISCOVERY_FAILED', 502)
       return models
-    })
+    }, options.signal)
   }
 
-  async getQuota(): Promise<QuotaSummary> {
+  async getQuota(options: { prepareBridge?: boolean; signal?: AbortSignal } = {}): Promise<QuotaSummary> {
+    if (options.prepareBridge) await this.prepareBridge(options.signal)
     return this.readonly(async signal => {
       const payload = await this.json(PATHS.quota, { product_line: 'membership' }, signal)
       try { return parseQuota(payload) } catch { throw new DoubaoError('豆包额度响应缺少有效数据。', 'INVALID_RESPONSE', 502) }
-    })
+    }, options.signal)
   }
 
   /** Claims only an explicit daily task offered to this account, without creating a chat. */

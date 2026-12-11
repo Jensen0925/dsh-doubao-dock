@@ -30,6 +30,28 @@ test('login-account selection, free checks, quota, model discovery and billed te
  const publicData=JSON.stringify(service.state())+JSON.stringify(service.diagnostics());assert.ok(!publicData.includes('private-test-cookie'));assert.ok(!publicData.includes('Test Agent'));assert.ok(!JSON.stringify(service.diagnostics()).includes('u1'))
  await service.dispatch('POST','/activities/clear',{});assert.equal(store.snapshot().activities.length,0)
 })
+test('manual model discovery explicitly prepares the bridge',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'doubao-manual-discovery-'));t.onTestFinished(()=>rmSync(dir,{recursive:true,force:true}))
+ const store=new DockStore(dir);store.saveSession(session,{userId:'manual-discovery-user'},'账号','browser')
+ let prepareBridge:boolean|undefined
+ const service=new DockService({store,checkinStatusBrowser:async()=>({status:'pending'}),createClient:()=>({listModels:async(options?:{prepareBridge?:boolean})=>{prepareBridge=options?.prepareBridge;return[model]}})as unknown as DoubaoClient})
+ await service.dispatch('POST','/models/discover',{})
+ assert.equal(prepareBridge,true)
+ await service.dispose()
+})
+test('manual quota refresh prepares the bridge while passive quota reads stay passive',async t=>{
+ const dir=mkdtempSync(join(tmpdir(),'doubao-manual-quota-'));t.onTestFinished(()=>rmSync(dir,{recursive:true,force:true}))
+ const store=new DockStore(dir);store.saveSession(session,{userId:'manual-quota-user'},'账号','browser')
+ const options:Array<{prepareBridge?:boolean;signal?:AbortSignal}|undefined>=[]
+ const service=new DockService({store,checkinStatusBrowser:async()=>({status:'pending'}),createClient:()=>({getQuota:async(value?:{prepareBridge?:boolean;signal?:AbortSignal})=>{options.push(value);return{available:99,windows:[],updatedAt:new Date().toISOString()}}})as unknown as DoubaoClient})
+ await service.dispatch('GET','/quota')
+ await service.dispatch('POST','/quota/refresh',{})
+ await service.dispatch('POST','/quotas/refresh',{})
+ assert.equal(options[0]?.prepareBridge,undefined)
+ assert.equal(options[1]?.prepareBridge,true)
+ assert.equal(options[2]?.prepareBridge,true)
+ await service.dispose()
+})
 test('settings theme defaults to auto and preserves explicit light or dark', async t => {
  const {store}=setup(t)
  const service=new DockService({store,theme:'dark',checkinStatusBrowser:async()=>({status:'pending'})})
@@ -203,7 +225,7 @@ test('refreshing all account quotas is bounded, returns safe partial failures, a
  const dir=mkdtempSync(join(tmpdir(),'doubao-all-quota-'));t.onTestFinished(()=>rmSync(dir,{recursive:true,force:true}))
  const store=new DockStore(dir),accounts=Array.from({length:9},(_,index)=>store.saveSession({...session,cookie:`sessionid=quota-${index}`},{userId:`quota-${index}`},`账号 ${index}`,'browser'))
  let active=0,maxActive=0;const called:string[]=[]
- const service=new DockService({checkinStatusBrowser:async()=>({status:'pending'}),store,createClient:account=>({getQuota:async()=>{
+ const service=new DockService({checkinStatusBrowser:async()=>({status:'pending'}),store,accountSwitchSupported:true,createClient:account=>({getQuota:async()=>{
   called.push(account.id);active++;maxActive=Math.max(maxActive,active)
   await new Promise(resolve=>setTimeout(resolve,8));active--
   if(account.id===accounts[3].id)throw new Error('sensitive upstream response containing a session value')
@@ -232,7 +254,7 @@ test('batch refresh discards results for a replaced session or removed account',
  const dir=mkdtempSync(join(tmpdir(),'doubao-stale-batch-'));t.onTestFinished(()=>rmSync(dir,{recursive:true,force:true}))
  const store=new DockStore(dir),replaced=store.saveSession(session,{userId:'replace-user'},'原账号','browser'),removed=store.saveSession(session,{userId:'remove-user'},'移除账号','browser')
  const complete=new Map<string,(value:{available:number;windows:never[];updatedAt:string})=>void>()
- const service=new DockService({checkinStatusBrowser:async()=>({status:'pending'}),store,createClient:account=>({getQuota:()=>new Promise(resolve=>{complete.set(account.id,resolve)})})as unknown as DoubaoClient})
+ const service=new DockService({checkinStatusBrowser:async()=>({status:'pending'}),store,accountSwitchSupported:true,createClient:account=>({getQuota:()=>new Promise(resolve=>{complete.set(account.id,resolve)})})as unknown as DoubaoClient})
  const pending=service.dispatch('POST','/quotas/refresh',{})
  await Promise.resolve()
  assert.equal(complete.size,2)

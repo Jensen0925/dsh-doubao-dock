@@ -30,7 +30,7 @@ function setup(t: TestContext, options: Omit<ServiceOptions, 'store'> = {}) {
   return { directory, store, service }
 }
 
-test('strict service batch checks use only the matching desktop account and never start a background restart dialog', async t => {
+test('strict service checks only the selected account and never starts a background restart dialog', async t => {
   vi.useFakeTimers()
   t.onTestFinished(() => { vi.useRealTimers() })
   const direct = vi.fn(async () => { throw new Error('unsigned account request is forbidden') })
@@ -53,21 +53,106 @@ test('strict service batch checks use only the matching desktop account and neve
   })
   const a = store.saveSession(secret('A'), { userId: 'A' }, '账号 A', 'manual')
   const b = store.saveSession(secret('B'), { userId: 'B' }, '账号 B', 'manual')
+  await service.dispatch('POST', '/accounts/activate', { id: a.id })
   const pending = service.dispatch('POST', '/accounts/check', {})
   await vi.advanceTimersByTimeAsync(1000)
   const result = await pending as { checks: Array<{ id: string; health: { state: string }; checkinCheck: { code?: string } }> }
-  assert.equal(result.checks.find(check => check.id === a.id)?.health.state, 'available')
-  const rejected = result.checks.find(check => check.id === b.id)!
-  assert.equal(rejected.health.state, 'error')
-  assert.equal(rejected.checkinCheck.code, 'BRIDGE_ACCOUNT_MISMATCH')
-  assert.equal(store.account(b.id)?.identity?.userId, 'B', 'a mismatched desktop account must not relabel the saved account')
-  assert.deepEqual(paths, [PATHS.identity, PATHS.identity, PATHS.quota, PATHS.identity])
+  assert.deepEqual(result.checks.map(check => check.id), [a.id])
+  assert.equal(result.checks[0].health.state, 'available')
+  assert.equal(store.account(b.id)?.identity?.userId, 'B')
+  assert.equal(store.snapshot('health').health[b.id], undefined, 'a saved inactive account must not be checked')
+  assert.equal(store.snapshot('checkinChecks').checkinChecks[b.id], undefined)
+  assert.deepEqual(paths, [PATHS.identity, PATHS.identity, PATHS.quota])
   assert.deepEqual(observed, ['A'])
   assert.equal(direct.mock.calls.length, 0)
   assert.equal(ensured.mock.calls.length, 0)
-  const failure = store.snapshot('activities').activities.find(activity => activity.accountId === b.id)
-  assert.equal(failure?.errorCode, 'BRIDGE_ACCOUNT_MISMATCH')
+  assert.equal(store.snapshot('activities').activities.some(activity => activity.accountId === b.id), false, 'inactive accounts must not produce mismatch activities')
   assert.doesNotMatch(JSON.stringify(result), /private-strict-service|sessionid=/)
+})
+
+test('strict service quota refresh reads and caches only the selected account', async t => {
+  const direct = vi.fn(async () => { throw new Error('unsigned account request is forbidden') })
+  const ensured = vi.fn(async () => true)
+  const paths: string[] = [], expectedUsers: Array<string | undefined> = []
+  const transport: BridgeTransport = {
+    available: async () => true,
+    ensure: ensured,
+    json: async (url, _body, _port, _signal, _protocol, expectedUserId) => {
+      paths.push(new URL(url).pathname)
+      expectedUsers.push(expectedUserId)
+      return new URL(url).pathname === PATHS.identity
+        ? jsonResult({ code: 0, data: { user_id_str: 'A', name: '官方账号 A' } })
+        : jsonResult(quota)
+    },
+    stream: async function* () { throw new Error('quota refresh must not generate') },
+  }
+  const { store, service } = setup(t, { clientOptions: { bridge: true, bridgeTransport: transport, fetch: direct } })
+  const a = store.saveSession(secret('A'), { userId: 'A' }, '账号 A', 'manual')
+  const b = store.saveSession(secret('B'), { userId: 'B' }, '账号 B', 'manual')
+  await service.dispatch('POST', '/accounts/activate', { id: a.id })
+  const result = await service.dispatch('POST', '/quotas/refresh', {}) as {
+    succeeded: number; failed: number; results: Array<{ accountId: string; ok: boolean }>; errors: Record<string, string>
+  }
+  assert.equal(result.succeeded, 1)
+  assert.equal(result.failed, 0)
+  assert.deepEqual(result.results.map(row => ({ accountId: row.accountId, ok: row.ok })), [{ accountId: a.id, ok: true }])
+  assert.deepEqual(result.errors, {})
+  assert.deepEqual(paths, [PATHS.identity, PATHS.quota])
+  assert.deepEqual(expectedUsers, ['A', 'A'])
+  assert.equal(store.snapshot('quota').quota[a.id]?.available, 97)
+  assert.equal(store.snapshot('quota').quota[b.id], undefined)
+  assert.equal(direct.mock.calls.length, 0)
+  assert.equal(ensured.mock.calls.length, 1, 'manual quota refresh may prepare the foreground bridge')
+  const activities = store.snapshot('activities').activities
+  assert.equal(activities.some(activity => activity.accountId === b.id || activity.items?.some(item => item.accountId === b.id)), false)
+  assert.equal(activities.some(activity => activity.errorCode === 'BRIDGE_ACCOUNT_MISMATCH' || activity.items?.some(item => item.errorCode === 'BRIDGE_ACCOUNT_MISMATCH')), false)
+  assert.doesNotMatch(JSON.stringify(result), /private-strict-service|sessionid=/)
+})
+
+test.for(['/quota/refresh', '/quotas/refresh', '/models/discover'].flatMap(path =>
+  (['dispose', 'dispose-with-caller', 'caller-cancel'] as const).map(interruption => ({ path, interruption })),
+))('$path cancels pending bridge preparation on $interruption', async ({ path, interruption }, t) => {
+  let started!: () => void, release!: () => void
+  const entered = new Promise<void>(resolve => { started = resolve })
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let bridgeSignal: AbortSignal | undefined
+  const json = vi.fn(async () => { throw new Error('cancelled preparation must not dispatch') })
+  const direct = vi.fn(async () => { throw new Error('unsigned account request is forbidden') })
+  const transport: BridgeTransport = {
+    available: async () => true,
+    ensure: async (_port, options) => {
+      bridgeSignal = options?.signal
+      started()
+      // Even a transport that ignores cancellation cannot release a late request.
+      await gate
+      return true
+    },
+    json,
+    stream: async function* () { throw new Error('read-only refresh must not generate') },
+  }
+  const { store, service } = setup(t, { clientOptions: { bridge: true, bridgeTransport: transport, fetch: direct } })
+  store.saveSession(secret('A'), { userId: 'A' }, '账号 A', 'manual')
+  const caller = new AbortController()
+  const outcome = service.dispatch('POST', path, {}, interruption === 'dispose' ? {} : { signal: caller.signal })
+    .then(() => undefined, error => error)
+  await entered
+  try {
+    assert.ok(bridgeSignal)
+    assert.equal(bridgeSignal.aborted, false)
+    if (interruption === 'caller-cancel') caller.abort()
+    else await service.dispose()
+    assert.equal(bridgeSignal.aborted, true)
+    const error = await outcome
+    if (path === '/quotas/refresh' && interruption !== 'caller-cancel') assert.equal(error?.code, 'DISPOSED')
+    else assert.equal(error?.name, 'AbortError')
+    assert.equal(json.mock.calls.length, 0)
+  } finally {
+    release()
+    await outcome
+  }
+  await new Promise<void>(resolve => setImmediate(resolve))
+  assert.equal(json.mock.calls.length, 0, 'late bridge readiness cannot dispatch after cancellation')
+  assert.equal(direct.mock.calls.length, 0)
 })
 
 test.for(['BRIDGE_UNAVAILABLE', 'BRIDGE_ACCOUNT_MISMATCH', 'BRIDGE_IDENTITY_UNCONFIRMED', 'BRIDGE_TRANSPORT', 'RISK_CHALLENGE', 'REQUEST_RESTRICTED', 'REQUEST_RATE_LIMITED'])(

@@ -1,3 +1,5 @@
+import { Script, createContext, type Context } from 'node:vm'
+
 /**
  * Adapted from dsh-connect-doubao (https://github.com/Wahwayhale/dsh-connect-doubao).
  * Copyright (c) 2026 Wahwayhale. Licensed under MIT; see THIRD_PARTY_NOTICES.md.
@@ -50,6 +52,46 @@ export interface EmulatedToolCall {
 export const TOOL_FENCE_LANGUAGE = 'doubao-tool'
 
 interface CodeFence { start: number; end: number; marker: string; language: string; body: string; closed: boolean }
+
+export type ToolCallRejectionReason = 'unknown-tool' | 'invalid-json' | 'schema-mismatch' | 'unclosed-fence' | 'malformed-call'
+
+const PATTERN_MAX_LENGTH = 4096
+const PATTERN_TIMEOUT_MS = 25
+const PATTERN_BATCH_BUDGET_MS = 50
+const compilePattern = new Script('new RegExp(pattern); true')
+const matchPattern = new Script('new RegExp(pattern).test(value)')
+
+/** Only fixed source and primitive strings enter the timed context. */
+class SchemaPatterns {
+  private context?: Context
+  private deadline?: number
+  private readonly supported = new Set<string>()
+
+  supports(pattern: string): boolean {
+    if (pattern.length > PATTERN_MAX_LENGTH) return false
+    if (!this.supported.has(pattern)) {
+      this.run(compilePattern, pattern)
+      this.supported.add(pattern)
+    }
+    return true
+  }
+
+  matches(pattern: string, value: string): boolean {
+    return this.run(matchPattern, pattern, value)
+  }
+
+  private run(script: Script, pattern: string, value = ''): boolean {
+    this.context ??= createContext(Object.create(null), { codeGeneration: { strings: false, wasm: false } })
+    this.deadline ??= performance.now() + PATTERN_BATCH_BUDGET_MS
+    const remaining = Math.floor(this.deadline - performance.now())
+    if (remaining < 1) throw new Error('Tool schema pattern budget exhausted')
+    this.context.pattern = pattern
+    this.context.value = value
+    const result = script.runInContext(this.context, { timeout: Math.min(PATTERN_TIMEOUT_MS, remaining) }) as boolean
+    if (performance.now() >= this.deadline) throw new Error('Tool schema pattern budget exhausted')
+    return result
+  }
+}
 
 /** Read complete Markdown fences without interpreting examples inside ordinary code. */
 function codeFences(text: string): CodeFence[] {
@@ -216,16 +258,21 @@ export function parseToolCalls(
   text: string,
   declaredTools: readonly InboundTool[],
   makeId: (index: number) => string = (i) => 'call_' + Date.now() + '_' + i,
-): { calls: EmulatedToolCall[]; text: string; rejectedCalls: boolean } {
+): { calls: EmulatedToolCall[]; text: string; rejectedCalls: boolean; rejectedReasons?: ToolCallRejectionReason[]; rejectedToolNames?: string[] } {
   const calls: EmulatedToolCall[] = []
   let rejectedCalls = false
+  const rejectedReasons = new Set<ToolCallRejectionReason>()
+  const rejectedToolNames = new Set<string>()
+  const patterns = new SchemaPatterns()
   const fences = codeFences(text), removed = new Set<CodeFence>()
   for (const fence of fences) {
     if (fence.marker !== '```' || fence.language !== TOOL_FENCE_LANGUAGE) continue
     removed.add(fence)
-    if (!fence.closed) { rejectedCalls = true; continue }
-    const parsed = parseCallJsonList(fence.body.trim(), declaredTools)
+    if (!fence.closed) { rejectedCalls = true; rejectedReasons.add('unclosed-fence'); continue }
+    const parsed = parseCallJsonList(fence.body.trim(), declaredTools, patterns)
     rejectedCalls ||= parsed.rejected
+    for (const reason of parsed.reasons) rejectedReasons.add(reason)
+    for (const name of parsed.rejectedToolNames) rejectedToolNames.add(name)
     for (const call of parsed.calls) calls.push({ id: makeId(calls.length), ...call })
   }
   // Only an explicit tool fence requests execution. Ordinary JSON may be a
@@ -236,45 +283,65 @@ export function parseToolCalls(
   const cleanText = rejectedCalls
     ? [rest, '工具调用未执行：调用未在本次 DSH 工具列表中，或参数不符合声明。'].filter(Boolean).join('\n\n')
     : rest
-  return { calls: dedupeCalls(calls), text: cleanText, rejectedCalls }
+  return {
+    calls: dedupeCalls(calls), text: cleanText, rejectedCalls,
+    ...(rejectedCalls ? { rejectedReasons: [...rejectedReasons], rejectedToolNames: [...rejectedToolNames] } : {}),
+  }
 }
 
 /** Native handoffs must obey the same final allow-list and schema as text calls. */
-export function validateDeclaredToolCalls(calls: readonly EmulatedToolCall[], declaredTools: readonly InboundTool[]): { calls: EmulatedToolCall[]; rejected: boolean } {
+export function validateDeclaredToolCalls(calls: readonly EmulatedToolCall[], declaredTools: readonly InboundTool[]): { calls: EmulatedToolCall[]; rejected: boolean; rejectedReasons: ToolCallRejectionReason[]; rejectedToolNames: string[] } {
   const accepted: EmulatedToolCall[] = []
+  const rejectedReasons = new Set<ToolCallRejectionReason>()
+  const rejectedToolNames = new Set<string>()
+  const patterns = new SchemaPatterns()
   for (const call of calls) {
     let args: unknown
-    try { args = JSON.parse(call.arguments) } catch { return { calls: [], rejected: true } }
-    const parsed = parseCallJsonList(JSON.stringify({ name: call.name, arguments: args }), declaredTools)
-    if (parsed.rejected || parsed.calls.length !== 1) return { calls: [], rejected: true }
+    try { args = JSON.parse(call.arguments) } catch { rejectedReasons.add('invalid-json'); continue }
+    const parsed = parseCallJsonList(JSON.stringify({ name: call.name, arguments: args }), declaredTools, patterns)
+    if (parsed.rejected || parsed.calls.length !== 1) {
+      for (const reason of parsed.reasons) rejectedReasons.add(reason)
+      for (const name of parsed.rejectedToolNames) rejectedToolNames.add(name)
+      continue
+    }
     accepted.push({ ...parsed.calls[0]!, id: call.id })
   }
-  return { calls: dedupeCalls(accepted), rejected: false }
+  return rejectedReasons.size
+    ? { calls: [], rejected: true, rejectedReasons: [...rejectedReasons], rejectedToolNames: [...rejectedToolNames] }
+    : { calls: dedupeCalls(accepted), rejected: false, rejectedReasons: [], rejectedToolNames: [] }
 }
 
 /** Parse one fence body and enforce the current request's tool allow-list. */
 function parseCallJsonList(
   raw: string,
   declaredTools: readonly InboundTool[],
-): { calls: Array<{ name: string; arguments: string }>; rejected: boolean } {
+  patterns: SchemaPatterns,
+): { calls: Array<{ name: string; arguments: string }>; rejected: boolean; reasons: ToolCallRejectionReason[]; rejectedToolNames: string[] } {
   let value: unknown
   try {
     value = JSON.parse(raw)
   } catch {
-    return { calls: [], rejected: true }
+    return { calls: [], rejected: true, reasons: ['invalid-json'], rejectedToolNames: [] }
   }
   const items = Array.isArray(value) ? value : [value]
   const calls: Array<{ name: string; arguments: string }> = []
   let rejected = false
+  const reasons = new Set<ToolCallRejectionReason>()
+  const rejectedToolNames = new Set<string>()
+  if (items.length === 0) {
+    return { calls: [], rejected: true, reasons: ['malformed-call'], rejectedToolNames: [] }
+  }
   for (const item of items) {
     const single = parseSingleCallObject(item)
     if (single === undefined) {
       rejected = true
+      reasons.add('malformed-call')
       continue
     }
     const declared = declaredTools.find((tool) => tool.type === 'function' && tool.function?.name === single.name)
     if (declared === undefined) {
       rejected = true
+      reasons.add('unknown-tool')
       continue
     }
     let args: unknown
@@ -282,15 +349,21 @@ function parseCallJsonList(
       args = JSON.parse(single.arguments)
     } catch {
       rejected = true
+      reasons.add('invalid-json')
       continue
     }
-    if (!isJsonObject(args) || !matchesDeclaredSchema(declared.function?.parameters, args)) {
+    let matches = false
+    try { matches = isJsonObject(args) && matchesDeclaredSchema(declared.function?.parameters, args, 0, patterns) }
+    catch { /* A regex error or timeout rejects the whole call, including under not/anyOf. */ }
+    if (!matches) {
       rejected = true
+      reasons.add('schema-mismatch')
+      rejectedToolNames.add(single.name)
       continue
     }
     calls.push({ name: single.name, arguments: JSON.stringify(args) })
   }
-  return { calls, rejected }
+  return { calls, rejected, reasons: [...reasons], rejectedToolNames: [...rejectedToolNames] }
 }
 
 
@@ -322,16 +395,67 @@ function isJsonObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
+// Keep this validator deliberately fail-closed.  A schema keyword that is not
+// implemented here must never silently widen the accepted argument set.
+const SCHEMA_ANNOTATIONS = new Set([
+  '$comment', '$schema', '$id', 'id', 'title', 'description', 'default',
+  'examples', 'deprecated', 'readOnly', 'writeOnly', 'allowComments',
+])
+const SCHEMA_KEYWORDS = new Set([
+  'type', 'const', 'enum', 'properties', 'required', 'additionalProperties',
+  '$defs', 'definitions',
+  'minProperties', 'maxProperties', 'items', 'prefixItems', 'uniqueItems',
+  'minItems', 'maxItems', 'contains',
+  'minLength', 'maxLength', 'pattern', 'minimum', 'maximum',
+  'exclusiveMinimum', 'exclusiveMaximum', 'allOf', 'anyOf', 'oneOf', 'not',
+])
+const SCHEMA_TYPES = new Set(['object', 'array', 'string', 'number', 'integer', 'boolean', 'null'])
+const NON_NEGATIVE_INTEGER_KEYWORDS = new Set([
+  'minProperties', 'maxProperties', 'minItems', 'maxItems', 'minLength', 'maxLength',
+])
+
+function schemaIsSupported(schema: unknown, depth: number, patterns: SchemaPatterns): boolean {
+  if (typeof schema === 'boolean') return true
+  if (!isJsonObject(schema) || depth > 24) return false
+  for (const [key, child] of Object.entries(schema)) {
+    if (!SCHEMA_KEYWORDS.has(key) && !SCHEMA_ANNOTATIONS.has(key)) return false
+    if (key === 'type' && !(typeof child === 'string'
+      ? SCHEMA_TYPES.has(child)
+      : Array.isArray(child) && child.length > 0 && child.every(type => typeof type === 'string' && SCHEMA_TYPES.has(type)))) return false
+    if (key === 'enum' && (!Array.isArray(child) || child.length === 0)) return false
+    if (key === 'required' && (!Array.isArray(child) || !child.every(name => typeof name === 'string'))) return false
+    if (key === 'uniqueItems' && typeof child !== 'boolean') return false
+    if (NON_NEGATIVE_INTEGER_KEYWORDS.has(key) && (typeof child !== 'number' || !Number.isSafeInteger(child) || child < 0)) return false
+    if (['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum'].includes(key)
+      && (typeof child !== 'number' || !Number.isFinite(child))) return false
+    if (key === 'pattern') {
+      if (typeof child !== 'string' || !patterns.supports(child)) return false
+    }
+    if (key === 'properties' || key === '$defs' || key === 'definitions') {
+      if (!isJsonObject(child) || !Object.values(child).every(value => schemaIsSupported(value, depth + 1, patterns))) return false
+    } else if (key === 'items' || key === 'not' || key === 'additionalProperties') {
+      if (!(typeof child === 'boolean' || schemaIsSupported(child, depth + 1, patterns))) return false
+    } else if (key === 'prefixItems' || key === 'allOf' || key === 'anyOf' || key === 'oneOf') {
+      if (!Array.isArray(child) || (key !== 'prefixItems' && child.length === 0)
+        || !child.every(value => schemaIsSupported(value, depth + 1, patterns))) return false
+    } else if (key === 'contains') {
+      if (!(typeof child === 'boolean' || schemaIsSupported(child, depth + 1, patterns))) return false
+    }
+  }
+  return true
+}
+
 /**
  * Validate the common JSON-Schema subset used for tool parameters. DSH remains
  * the final execution/permission gate; this prevents the model bridge from
  * handing an undeclared function or obviously invalid object to that gate.
  */
-function matchesDeclaredSchema(schema: unknown, value: unknown, depth = 0): boolean {
+function matchesDeclaredSchema(schema: unknown, value: unknown, depth: number, patterns: SchemaPatterns): boolean {
   if (schema === undefined) return isJsonObject(value)
   if (typeof schema === 'boolean') return schema
   if (!isJsonObject(schema)) return false
   if (depth > 24) return false
+  if (!schemaIsSupported(schema, depth, patterns)) return false
 
   const typeMatches = (type: unknown): boolean => {
     if (typeof type !== 'string') return true
@@ -351,6 +475,9 @@ function matchesDeclaredSchema(schema: unknown, value: unknown, depth = 0): bool
   if (Array.isArray(type) ? !type.some(typeMatches) : !typeMatches(type)) return false
   if ('const' in schema && !jsonDeepEqual(value, schema.const)) return false
   if (Array.isArray(schema.enum) && !schema.enum.some((candidate) => jsonDeepEqual(value, candidate))) return false
+  if (typeof schema.pattern === 'string' && typeof value === 'string') {
+    if (!patterns.matches(schema.pattern, value)) return false
+  }
 
   if (isJsonObject(value)) {
     const properties = isJsonObject(schema.properties) ? schema.properties : {}
@@ -361,10 +488,10 @@ function matchesDeclaredSchema(schema: unknown, value: unknown, depth = 0): bool
     for (const [key, child] of Object.entries(value)) {
       if (Object.hasOwn(properties, key)) {
         const childSchema = properties[key]
-        if (!matchesDeclaredSchema(childSchema, child, depth + 1)) return false
+        if (!matchesDeclaredSchema(childSchema, child, depth + 1, patterns)) return false
       } else if (schema.additionalProperties === false) {
         return false
-      } else if (isJsonObject(schema.additionalProperties) && !matchesDeclaredSchema(schema.additionalProperties, child, depth + 1)) {
+      } else if (isJsonObject(schema.additionalProperties) && !matchesDeclaredSchema(schema.additionalProperties, child, depth + 1, patterns)) {
         return false
       }
     }
@@ -372,7 +499,22 @@ function matchesDeclaredSchema(schema: unknown, value: unknown, depth = 0): bool
   if (Array.isArray(value)) {
     if (typeof schema.minItems === 'number' && value.length < schema.minItems) return false
     if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) return false
-    if ((typeof schema.items === 'boolean' || isJsonObject(schema.items)) && value.some((item) => !matchesDeclaredSchema(schema.items, item, depth + 1))) return false
+    if (Array.isArray(schema.prefixItems)) {
+      for (const [index, itemSchema] of schema.prefixItems.entries()) {
+        if (index < value.length && !matchesDeclaredSchema(itemSchema, value[index], depth + 1, patterns)) return false
+      }
+      const rest = value.slice(schema.prefixItems.length)
+      if ((typeof schema.items === 'boolean' || isJsonObject(schema.items)) && rest.some((item) => !matchesDeclaredSchema(schema.items, item, depth + 1, patterns))) return false
+    } else if ((typeof schema.items === 'boolean' || isJsonObject(schema.items)) && value.some((item) => !matchesDeclaredSchema(schema.items, item, depth + 1, patterns))) return false
+    if (schema.uniqueItems === true) {
+      const seen = new Set<string>()
+      for (const item of value) {
+        const key = canonicalJson(item)
+        if (seen.has(key)) return false
+        seen.add(key)
+      }
+    }
+    if (schema.contains !== undefined && !value.some((item) => matchesDeclaredSchema(schema.contains, item, depth + 1, patterns))) return false
   }
   if (typeof value === 'string') {
     const length = typeof schema.minLength === 'number' || typeof schema.maxLength === 'number' ? Array.from(value).length : 0
@@ -385,9 +527,10 @@ function matchesDeclaredSchema(schema: unknown, value: unknown, depth = 0): bool
     if (typeof schema.exclusiveMinimum === 'number' && value <= schema.exclusiveMinimum) return false
     if (typeof schema.exclusiveMaximum === 'number' && value >= schema.exclusiveMaximum) return false
   }
-  if (Array.isArray(schema.allOf) && !schema.allOf.every((part) => matchesDeclaredSchema(part, value, depth + 1))) return false
-  if (Array.isArray(schema.anyOf) && !schema.anyOf.some((part) => matchesDeclaredSchema(part, value, depth + 1))) return false
-  if (Array.isArray(schema.oneOf) && schema.oneOf.filter((part) => matchesDeclaredSchema(part, value, depth + 1)).length !== 1) return false
+  if (Array.isArray(schema.allOf) && !schema.allOf.every((part) => matchesDeclaredSchema(part, value, depth + 1, patterns))) return false
+  if (Array.isArray(schema.anyOf) && !schema.anyOf.some((part) => matchesDeclaredSchema(part, value, depth + 1, patterns))) return false
+  if (Array.isArray(schema.oneOf) && schema.oneOf.filter((part) => matchesDeclaredSchema(part, value, depth + 1, patterns)).length !== 1) return false
+  if ('not' in schema && matchesDeclaredSchema(schema.not, value, depth + 1, patterns)) return false
   return true
 }
 
@@ -403,6 +546,12 @@ function jsonDeepEqual(left: unknown, right: unknown): boolean {
       && leftKeys.every((key, index) => key === rightKeys[index] && jsonDeepEqual(left[key], right[key]))
   }
   return false
+}
+
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+  if (isJsonObject(value)) return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonicalJson(value[key])}`).join(',')}}`
+  return JSON.stringify(value) ?? 'undefined'
 }
 
 /**
@@ -442,11 +591,40 @@ function buildRunCodeProgram(
   }
   if (lines.length === 0) return undefined
   // `node:fs/promises` and `node:path` are imported by the program itself so the
-  // caller needs no ambient bindings; the result reports what ran.
+  // caller needs no ambient bindings; the result reports what ran.  The host
+  // workspace can contain user-created symlinks, so lexical `..` filtering
+  // alone is not sufficient: every existing component is checked with lstat
+  // immediately before an operation.  This keeps a task path such as
+  // `out/link/file` from following `out/link` outside the workspace.
   return [
     'const fs = await import("node:fs/promises")',
     'const path = await import("node:path")',
+    'const workspace = path.resolve(".")',
+    'const assertSafe = async (relative) => {',
+    '  const target = path.resolve(workspace, relative)',
+    '  const outside = path.relative(workspace, target)',
+    '  if (outside === ".." || outside.startsWith(".." + path.sep) || path.isAbsolute(outside)) throw new Error("workspace path escapes the current workspace")',
+    '  let current = workspace',
+    '  for (const part of outside.split(path.sep).filter(Boolean)) {',
+    '    current = path.join(current, part)',
+    '    try {',
+    '      const stat = await fs.lstat(current)',
+    '      if (stat.isSymbolicLink()) throw new Error("workspace path contains a symbolic link")',
+    '    } catch (error) {',
+    '      if (error && typeof error === "object" && error.code === "ENOENT") break',
+    '      throw error',
+    '    }',
+    '  }',
+    '}',
     'await (async () => {',
+    // Keep each generated operation's original relative spelling in the call
+    // (some hosts inspect it), while checking both its parent and final path.
+    ...operations.flatMap((operation) => {
+      const value = normalizePath(operation.path)
+      if (value === undefined) return []
+      const quoted = JSON.stringify(value)
+      return ['  await assertSafe(path.dirname(' + quoted + '))', '  await assertSafe(' + quoted + ')']
+    }),
     ...lines,
     '})()',
     'return { ok: true, performed: ' + JSON.stringify(operations.map((operation) => String(operation.type) + ' ' + String(operation.path))) + ' }',
@@ -501,9 +679,17 @@ export function taskWorkspaceOperationsToDshCalls(input: unknown, declaredTools:
   }
   if (types.every((type) => type === 'ensure_dir' || type === 'ensure_file')) {
     const commands: string[] = []
+    const symlinkGuards: string[] = []
     for (const operation of operations) {
       const path = normalizePath(operation.path)
       if (!path) return { calls: [], reason: '目录/文件路径不是相对工作区路径。' }
+      // `mkdir -p` and `touch` follow symlinked ancestors.  Check every
+      // existing prefix before running any mutation so task-provided `.sessions`
+      // paths cannot escape through a symlink already present in the workspace.
+      const parts = path.split('/')
+      for (let index = 1; index <= parts.length; index += 1) {
+        symlinkGuards.push('[ ! -L ' + shellQuote(parts.slice(0, index).join('/')) + ' ]')
+      }
       if (operation.type === 'ensure_dir') commands.push('mkdir -p -- ' + shellQuote(path))
       else {
         const slashAt = path.lastIndexOf('/')
@@ -512,7 +698,7 @@ export function taskWorkspaceOperationsToDshCalls(input: unknown, declaredTools:
         commands.push('touch -- ' + shellQuote(path))
       }
     }
-    const command = commands.join(' && ')
+    const command = [...new Set(symlinkGuards), ...commands].join(' && ')
     if (command.length > 16_000) return { calls: [], reason: '目录/文件初始化超过桥接上限。' }
     for (const tool of allowed(['ops_bash', 'bash', 'run_command', 'shell', 'execute_command', 'terminal'])) {
       const props = isJsonObject(tool.function?.parameters?.properties) ? tool.function.parameters.properties : {}

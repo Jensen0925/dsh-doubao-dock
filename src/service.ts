@@ -279,6 +279,11 @@ export class DockService {
     }})
   }
   private requireAccount():Account{const account=this.getAccount();if(!account)throw new HttpError(400,'请先登录豆包工作账号。','NO_ACCOUNT');return account}
+  private queryAccounts():Account[]{
+    const {accounts,activeAccountId}=this.store.snapshot('accounts','activeAccountId')
+    // A shared official-client signer can only query the selected account.
+    return this.accountSwitchingSupported?accounts:accounts.filter(account=>account.id===activeAccountId)
+  }
   private record(action:string,status:'success'|'error',metadata:ActivityMetadata={}){if(this.disposed)return;try{this.store.activity(action,status,{outcome:status,...metadata})}catch{/* Never replace a completed operation with a logging failure. */}}
   private accountActivity(account:Pick<Account,'id'|'label'>|undefined):ActivityMetadata{return account?{accountId:account.id,accountLabel:account.label}:{}}
   private recordError(action:string,error:unknown,metadata:ActivityMetadata={}){const safe=publicError(error);this.record(action,'error',{...metadata,detail:safe.error,errorCode:safe.code})}
@@ -385,8 +390,8 @@ export class DockService {
     }finally{this.accountImportPending=false;if(this.accountImportController===controller)this.accountImportController=undefined}
   }
   async dispose(){this.disposed=true;this.lifecycleController.abort();for(const[id,binding]of this.schedulerBindings)onAccountGenerationIdle(id,binding.unsubscribe);this.schedulerBindings.clear();this.accountImportController?.abort();this.clearProjectResolution();clearInterval(this.checkinTimer);for(const pending of this.checkinPending.values())pending.controller.abort();for(const pending of this.accountCheckPending.values())pending.controller.abort();await this.login.cancel()}
-  private async refreshModels(){
-    const account=this.requireAccount(),rows=await this.client(account).listModels()
+  private async refreshModels(interactive=false,signal?:AbortSignal){
+    const account=this.requireAccount(),rows=await this.client(account).listModels({prepareBridge:interactive,...(signal?{signal}:{})})
     const current=this.getAccount();if(this.disposed||current?.id!==account.id||!this.sameSession(account))throw new HttpError(409,'账号已切换或会话已更新，请重新刷新当前账号的模型。','ACCOUNT_CHANGED')
     const previous=this.getModels(),hadModels=previous.length>0
     const models=rows.map(row=>{const old=previous.find(m=>m.id!=='image-gen'&&m.modelItemKey===row.modelItemKey);return{...row,enabled:old?.enabled??(!hadModels&&row.mode==='work'&&!requiresSubscription(row)),contextWindow:old?.contextWindow??row.contextWindow,maxTokens:old?.maxTokens??row.maxTokens,images:old?.images??row.images,tools:old?.tools??row.tools,thinking:old?.thinking??row.thinking,...(old?.defaultReasoningEffort&&row.reasoningLevels?.some(level=>level.id===old.defaultReasoningEffort)?{defaultReasoningEffort:old.defaultReasoningEffort}:{})}})
@@ -408,19 +413,20 @@ export class DockService {
     this.store.mutate(d=>{d.health[account.id]={state:'credentials',checkedAt:new Date().toISOString(),message:safe.error}})
     this.accountAuthFailures.set(account.id,(this.accountAuthFailures.get(account.id)??0)+1)
   }
-  private async quota(account:Account):Promise<QuotaSummary>{if(this.disposed)throw new HttpError(409,'插件已停用。','DISPOSED');const quota=await this.client(account).getQuota();if(this.disposed)throw new HttpError(409,'插件已停用。','DISPOSED');if(this.sameSession(account))this.store.mutate(d=>{if(d.accounts.some(a=>a.id===account.id))d.quota[account.id]=quota});return quota}
-  private async currentQuota(force=false){const account=this.requireAccount(),cached=this.store.snapshot('quota').quota[account.id];const age=cached?Date.now()-Date.parse(cached.updatedAt):NaN,fresh=age>=0&&age<30000;const quota=!force&&fresh?cached:await this.quota(account);if(this.getAccount()?.id!==account.id||!this.sameSession(account))throw new HttpError(409,'账号已切换或会话已更新，请刷新当前账号额度。','ACCOUNT_CHANGED');return{ok:true,accountId:account.id,quota}}
-  private async refreshAllQuotas(){
-    const accounts=this.store.snapshot('accounts').accounts
+  private async quota(account:Account,options:{prepareBridge?:boolean;signal?:AbortSignal}={}):Promise<QuotaSummary>{if(this.disposed)throw new HttpError(409,'插件已停用。','DISPOSED');const quota=await this.client(account).getQuota(options);if(this.disposed)throw new HttpError(409,'插件已停用。','DISPOSED');if(this.sameSession(account))this.store.mutate(d=>{if(d.accounts.some(a=>a.id===account.id))d.quota[account.id]=quota});return quota}
+  private async currentQuota(force=false,options:{prepareBridge?:boolean;signal?:AbortSignal}={}){const account=this.requireAccount(),cached=this.store.snapshot('quota').quota[account.id];const age=cached?Date.now()-Date.parse(cached.updatedAt):NaN,fresh=age>=0&&age<30000;const quota=!force&&fresh?cached:await this.quota(account,options);if(this.getAccount()?.id!==account.id||!this.sameSession(account))throw new HttpError(409,'账号已切换或会话已更新，请刷新当前账号额度。','ACCOUNT_CHANGED');return{ok:true,accountId:account.id,quota}}
+  private async refreshQuotas(options:{prepareBridge?:boolean;signal?:AbortSignal}={}){
+    options.signal?.throwIfAborted()
+    const accounts=this.queryAccounts()
     if(!accounts.length)throw new InputError('请先登录豆包账号')
     const results:Array<{accountId:string;ok:true;quota:QuotaSummary}|{accountId:string;ok:false;error:string;code:string}>=new Array(accounts.length)
     let cursor=0
     const workers=Array.from({length:Math.min(4,accounts.length)},async()=>{
-      while(!this.disposed){
+      while(!this.disposed&&!options.signal?.aborted){
         const index=cursor++;if(index>=accounts.length)return
         const account=accounts[index]
         try{
-          const quota=await this.quota(account)
+          const quota=await this.quota(account,options)
           if(!this.sameSession(account))throw new HttpError(409,'账号已移除或会话已更新，请重试。','ACCOUNT_CHANGED')
           results[index]={accountId:account.id,ok:true,quota}
         }catch(error){const safe=publicError(error);results[index]={accountId:account.id,ok:false,error:safe.error,code:safe.code}}
@@ -428,6 +434,7 @@ export class DockService {
     })
     await Promise.all(workers)
     if(this.disposed)throw new HttpError(409,'插件已停用。','DISPOSED')
+    options.signal?.throwIfAborted()
     const succeeded=results.filter(result=>result.ok).length,failed=results.length-succeeded
     const errors=Object.fromEntries(results.flatMap(result=>result.ok?[]:[[result.accountId,result.error]]))
     const byId=new Map(accounts.map(account=>[account.id,account]))
@@ -656,6 +663,7 @@ export class DockService {
     if(path==='/checkin')this.assertCheckinEnabled()
     if(path==='/checkin/all')this.assertCheckinEnabled()
     const value=object(body)
+    const signal=context.signal?AbortSignal.any([context.signal,this.lifecycleController.signal]):this.lifecycleController.signal
     switch(path){
       case'/login/start':{this.assertLoginIdle();this.pendingVerification=undefined;this.pendingLabel=value.label?text(value.label,'账号名称',80):undefined;this.sessionSource='browser';const login=this.login.start();return{ok:true,...login,login}}
       case'/login/cancel':{const login=await this.login.cancel();this.pendingVerification=undefined;return{ok:true,...login,login}}
@@ -700,9 +708,9 @@ export class DockService {
       }
       case'/accounts/activate':{const id=text(value.id,'账号 ID'),account=this.store.account(id);if(!account)throw new InputError('账号不存在');this.store.mutate(d=>{d.activeAccountId=id});this.accountPool.clear(id);this.record('account.activate','success',{category:'account',source:'manual',...this.accountActivity(account)});this.notify();return{ok:true}}
       case'/accounts/remove':{const id=text(value.id,'账号 ID'),account=this.store.account(id);if(!account)throw new InputError('账号不存在');this.store.mutate(d=>{d.accounts=d.accounts.filter(a=>a.id!==id);delete d.health[id];delete d.quota[id];delete d.checkins[id];delete d.checkinChecks[id];d.accountPoolIds=d.accountPoolIds.filter(member=>member!==id);if(!d.accountPoolIds.length)d.autoSwitch=false;if(d.activeAccountId===id)d.activeAccountId=d.accounts[0]?.id??null});retireAccountScheduler(id);this.clearProjectResolution(id);this.accountPool.clear(id);this.accountAuthFailures.delete(id);this.checkinPending.get(id)?.controller.abort();this.accountCheckPending.get(id)?.controller.abort();this.record('account.remove','success',{category:'account',source:'manual',...this.accountActivity(account)});this.notify();return{ok:true}}
-      case'/accounts/check':{if(value.automatic!==undefined&&typeof value.automatic!=='boolean')throw new InputError('自动检查标记必须为布尔值');const automatic=value.automatic===true;if(value.id!==undefined){const id=text(value.id,'账号 ID'),a=this.store.account(id);if(!a)throw new InputError('账号不存在');return{ok:true,id,health:await this.checkAccount(a,automatic),checkinCheck:this.store.snapshot('checkinChecks').checkinChecks[id]}}const accounts=this.store.snapshot('accounts').accounts;if(!accounts.length)throw new InputError('请先登录豆包账号');const checks=[];for(const a of accounts)checks.push({id:a.id,health:await this.checkAccount(a,automatic),checkinCheck:this.store.snapshot('checkinChecks').checkinChecks[a.id]});return{ok:true,checks}}
-      case'/quota/refresh':{const account=this.getAccount();try{const result=await this.currentQuota(true);this.record('quota.refresh','success',{category:'quota',source:'manual',...this.accountActivity(account)});return result}catch(error){this.recordError('quota.refresh',error,{category:'quota',source:'manual',...this.accountActivity(account)});throw error}}
-      case'/quotas/refresh':return this.refreshAllQuotas()
+      case'/accounts/check':{if(value.automatic!==undefined&&typeof value.automatic!=='boolean')throw new InputError('自动检查标记必须为布尔值');const automatic=value.automatic===true;if(value.id!==undefined){const id=text(value.id,'账号 ID'),a=this.store.account(id);if(!a)throw new InputError('账号不存在');return{ok:true,id,health:await this.checkAccount(a,automatic),checkinCheck:this.store.snapshot('checkinChecks').checkinChecks[id]}}const accounts=this.queryAccounts();if(!accounts.length)throw new InputError('请先登录豆包账号');const checks=[];for(const a of accounts)checks.push({id:a.id,health:await this.checkAccount(a,automatic),checkinCheck:this.store.snapshot('checkinChecks').checkinChecks[a.id]});return{ok:true,checks}}
+      case'/quota/refresh':{const account=this.getAccount();try{const result=await this.currentQuota(true,{prepareBridge:true,signal});this.record('quota.refresh','success',{category:'quota',source:'manual',...this.accountActivity(account)});return result}catch(error){this.recordError('quota.refresh',error,{category:'quota',source:'manual',...this.accountActivity(account)});throw error}}
+      case'/quotas/refresh':return this.refreshQuotas({prepareBridge:true,signal})
       case'/checkin':{const account=value.id===undefined?this.requireAccount():this.store.account(text(value.id,'账号 ID'));if(!account)throw new InputError('账号不存在');try{const checkin=await this.checkinAccount(account,'manual');this.recordCheckinResults([account],[{accountId:account.id,ok:true,checkin}],'manual');return{...this.state(),checkin}}catch(error){const safe=publicError(error);this.recordCheckinResults([account],[{accountId:account.id,ok:false,error:safe.error,code:safe.code}],'manual');throw error}}
       case'/checkin/all':return this.checkinAll()
       case'/checkin/settings':{
@@ -718,9 +726,8 @@ export class DockService {
         this.record('checkin.settings','success',{category:'checkin',source:'manual',detail:value.enabled?'已开启自动签到。':'已关闭自动签到。'});return this.state()
       }
       case'/models/save':{const models=validateModels(value.models);const revision=this.store.snapshot('modelRevision').modelRevision;if(!Number.isSafeInteger(value.expectedRevision)||value.expectedRevision!==revision)throw new HttpError(409,'模型配置已更新，请加载最新配置后重新调整；当前草稿尚未保存。','MODEL_CONFIG_CONFLICT');this.store.mutate(d=>{d.models=models});this.record('models.save','success',{category:'model',source:'manual',detail:'已保存模型配置，启用 '+models.filter(model=>model.enabled).length+' 个模型。'});this.notify();return{ok:true,modelRevision:this.store.snapshot('modelRevision').modelRevision}}
-      case'/models/discover':{const account=this.getAccount();try{return await this.refreshModels()}catch(error){this.recordError('models.discover',error,{category:'model',source:'manual',...this.accountActivity(account)});throw error}}
+      case'/models/discover':{const account=this.getAccount();try{return await this.refreshModels(true,signal)}catch(error){this.recordError('models.discover',error,{category:'model',source:'manual',...this.accountActivity(account)});throw error}}
       case'/models/test':{
-        const signal=context.signal?AbortSignal.any([context.signal,this.lifecycleController.signal]):this.lifecycleController.signal
         const id=text(value.id,'模型 ID',256),model=this.getModels().find(m=>m.id===id)
         if(!model)throw new InputError('请先保存该模型配置，再测试')
         const bound=value.accountId!==undefined||value.accountSessionVersion!==undefined

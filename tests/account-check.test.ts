@@ -16,7 +16,7 @@ function fixture(t: TestContext, identity?: (account: Account) => Promise<Sessio
   const store = new DockStore(dir), services: DockService[] = [], checks: string[] = [], quotas: string[] = [], checkinReads: string[] = []
   const accounts = ['first', 'second'].map(userId => store.saveSession({ ...session, cookie: `sessionid=${userId}-fixture` }, { userId }, userId, 'browser'))
   const reopen = () => {
-    const service = new DockService({ store: services.length ? new DockStore(dir) : store, createClient: account => ({
+    const service = new DockService({ store: services.length ? new DockStore(dir) : store, accountSwitchSupported: true, createClient: account => ({
       getIdentity: async () => { checks.push(account.id); return identity ? identity(account) : { userId: account.identity?.userId } },
       getQuota: async () => { quotas.push(account.id); return quota ? quota() : { available: 42, windows: [], updatedAt: new Date().toISOString() } },
     }) as unknown as DoubaoClient, checkinStatusBrowser: async options => {

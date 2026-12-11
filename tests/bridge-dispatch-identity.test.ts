@@ -473,6 +473,51 @@ test.each(['json', 'stream'] as const)('%s dispatches with the exact verified co
   assert.equal(businessCookie, original)
 })
 
+test.each(['json', 'stream'] as const)('%s permits a same-account sid_guard refresh and pins the verified credentials', async kind => {
+  const original = 'sessionid=offline-stable-account; sid_tt=offline-stable-account; sid_guard=offline-session%7Cbefore-expiry'
+  const f = fixture(async url => {
+    if (new URL(String(url)).pathname === PATHS.identity) {
+      f.setCookie('sessionid=offline-stable-account; sid_tt=offline-stable-account; sid_guard=offline-session%7Cafter-expiry')
+      return Response.json(identity())
+    }
+    return new Response('same account')
+  })
+  f.setCookie(original)
+
+  const result = await request(kind)
+  assert.deepEqual(result, kind === 'json' ? { status: 200, text: 'same account' } : 'same account')
+  assert.equal(f.wireRequests.length, 2)
+  assert.ok(f.wireRequests.every(request => request.headers.Cookie === original), 'both requests keep the complete server-verified snapshot')
+})
+
+test.each((['json', 'stream'] as const).flatMap(kind => ['sessionid', 'sid_tt'].map(changed => ({ kind, changed }))))(
+  '$kind still blocks a changed $changed when sid_guard refreshes', async ({ kind, changed }) => {
+    let business = 0
+    const f = fixture(async url => {
+      if (new URL(String(url)).pathname === PATHS.identity) {
+        f.setCookie(`sessionid=${changed === 'sessionid' ? 'offline-other-account' : 'offline-stable-account'}; sid_tt=${changed === 'sid_tt' ? 'offline-other-account' : 'offline-stable-account'}; sid_guard=offline-session%7Cafter-expiry`)
+        return Response.json(identity())
+      }
+      business++
+      return new Response('must not dispatch')
+    })
+    f.setCookie('sessionid=offline-stable-account; sid_tt=offline-stable-account; sid_guard=offline-session%7Cbefore-expiry')
+
+    await assert.rejects(request(kind), { code: 'BRIDGE_ACCOUNT_MISMATCH' })
+    assert.equal(business, 0)
+    assert.equal(f.wireRequests.length, 1)
+  },
+)
+
+test.each(['json', 'stream'] as const)('%s refuses sid_guard without a stable login credential', async kind => {
+  let requests = 0
+  const f = fixture(async () => { requests++; return Response.json(identity()) })
+  f.setCookie('sid_guard=offline-session%7Cexpiry; uid_tt=offline-user')
+
+  await assert.rejects(request(kind), { code: 'BRIDGE_IDENTITY_UNCONFIRMED' })
+  assert.equal(requests, 0)
+})
+
 test.each(['json', 'stream'] as const)('%s refuses missing or unreadable authentication cookies before dispatch', async kind => {
   let requests = 0
   const f = fixture(async () => { requests++; return Response.json(identity()) })
