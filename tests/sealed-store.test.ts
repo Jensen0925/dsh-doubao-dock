@@ -192,7 +192,11 @@ test('the logical cap still rejects oversized mutations without changing memory 
   const directory = scratch(t), store = new DockStore(directory)
   store.saveSession(session, { userId: 'size-limit-user' }, '保留账号', 'manual')
   const before = store.snapshot(), bytes = readFileSync(store.file)
-  assert.throws(() => store.mutate(draft => { draft.accounts[0].session.query = { oversized: 'a'.repeat(4_000_000) } }), /4 MB/)
+  // Each field and session is valid on its own. Only their combined size exceeds 4 MB.
+  const query = Object.fromEntries(Array.from({ length: 80 }, (_, index) => [`q${index}`, 'a'.repeat(2048)]))
+  const { accounts } = legacyState(25)
+  for (const account of accounts) account.session = { ...session, query }
+  assert.throws(() => store.mutate(draft => { draft.accounts.push(...accounts) }), /4 MB/)
   assert.deepEqual(store.snapshot(), before); assert.deepEqual(readFileSync(store.file), bytes)
 })
 
