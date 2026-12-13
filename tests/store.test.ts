@@ -504,6 +504,20 @@ test('bulk account edits reject duplicate ids and excess rows before publishing 
  assert.deepEqual(new DockStore(store.directory).snapshot(),before)
 })
 
+test('bulk edits reject invalid sessions without moving a usable account into recovery', t => {
+ const store=new DockStore(scratch(t))
+ store.saveSession(session,{userId:'test-user'},'账号','manual')
+ const before=store.snapshot(),file=readFileSync(store.file)
+ assert.throws(()=>store.mutate(d=>{d.accounts[0].session.cookie='unrelated=value'}),/登录 Cookie/)
+ assert.throws(()=>store.mutate(d=>{d.accounts[0].session.userAgent=''}),/User-Agent/)
+ assert.throws(()=>store.mutate(d=>{d.accounts[0].session.query={oversized:'a'.repeat(2049)}}),/2048/)
+ assert.deepEqual(store.snapshot(),before)
+ assert.deepEqual(readFileSync(store.file),file)
+ const restored=new DockStore(store.directory)
+ assert.equal(restored.credentialRecovery(),undefined)
+ assert.deepEqual(restored.snapshot(),before)
+})
+
 test('bad optional display fields in old data do not prevent other account fields loading', t => {
  const dir=scratch(t),store=new DockStore(dir)
  const {id}=store.saveSession(session,{userId:'profile'},'账号','manual')
