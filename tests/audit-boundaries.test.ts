@@ -91,3 +91,140 @@ test('disposing during a quota batch prevents the remaining accounts from starti
   assert.equal(requests, 4)
   assert.deepEqual(store.snapshot('quota').quota, {})
 })
+
+test('a full 200-model catalog keeps its generated image entry through restart and editing', async t => {
+  const rows = Array.from({ length: 200 }, (_, index) => ({ ...model, id: String(index), modelItemKey: String(index) }))
+  const { store, service } = fixture(t, { listModels: async () => rows })
+  await service.dispatch('POST', '/models/discover')
+  const catalog = service.getModels()
+  assert.equal(catalog.length, 201)
+  assert.equal(catalog.at(-1)?.id, 'image-gen')
+  assert.deepEqual(new DockStore(store.directory).snapshot().models, catalog)
+  await service.dispatch('POST', '/models/save', { models: catalog, expectedRevision: service.state().modelRevision })
+  rows.push(model)
+  await assert.rejects(service.dispatch('POST', '/models/discover'), { code: 'INVALID_INPUT' })
+  assert.deepEqual(service.getModels(), catalog)
+})
+
+test('a reserved-only discovery result cannot replace a working catalog or become its own carrier', async t => {
+  const { service, store } = fixture(t, { listModels: async () => [{ ...model, id: 'image-gen' }] })
+  store.mutate(state => { state.models = [model] })
+  await assert.rejects(service.dispatch('POST', '/models/discover'), { code: 'EMPTY_CATALOG' })
+  assert.deepEqual(service.getModels(), [model])
+})
+
+test.for(['discover', 'save'] as const)('a late model discovery cannot replace a newer %s', async (action, t) => {
+  let finish!: (rows: typeof model[]) => void
+  let calls = 0
+  const { store, service } = fixture(t, { listModels: () => ++calls === 1 ? new Promise(resolve => { finish = resolve }) : [model] })
+  const pending = service.dispatch('POST', '/models/discover')
+  if (action === 'discover') await service.dispatch('POST', '/models/discover')
+  else await service.dispatch('POST', '/models/save', { expectedRevision: 0, models: [model] })
+  const before = store.snapshot('models', 'modelRevision')
+  finish([{ ...model, id: 'obsolete', modelItemKey: 'obsolete' }])
+  await assert.rejects(pending, { code: 'MODEL_CONFIG_CONFLICT' })
+  assert.deepEqual(store.snapshot('models', 'modelRevision'), before)
+})
+
+const balance = (available: number) => ({ available, updatedAt: new Date().toISOString(), windows: [] })
+
+test('a late passive quota read returns the newer manual balance without overwriting it', async t => {
+  let finish!: (value: ReturnType<typeof balance>) => void
+  let calls = 0
+  const { service, store, id } = fixture(t, { getQuota: () => ++calls === 1 ? new Promise(resolve => { finish = resolve }) : balance(20) })
+  const pending = service.dispatch('GET', '/quota')
+  const refreshed = await service.dispatch('POST', '/quota/refresh')
+  finish(balance(10))
+  assert.deepEqual((await pending).quota, refreshed.quota)
+  assert.equal(new DockStore(store.directory).snapshot().quota[id].available, 20)
+})
+
+test('a newer failed quota request does not discard the last successful in-flight balance', async t => {
+  let finish!: (value: ReturnType<typeof balance>) => void
+  let calls = 0
+  const { service, store, id } = fixture(t, { getQuota: async () => {
+    if (++calls === 1) return new Promise(resolve => { finish = resolve })
+    throw new Error('offline')
+  } })
+  const pending = service.dispatch('GET', '/quota')
+  await assert.rejects(service.dispatch('POST', '/quota/refresh'), /offline/)
+  finish(balance(10))
+  await pending
+  assert.equal(store.snapshot().quota[id].available, 10)
+})
+
+test.for(['/quota', '/quota/refresh', '/quotas/refresh', '/models/discover'])('cancellation prevents late %s replies from being committed', async (path, t) => {
+  let finish!: () => void
+  const gate = new Promise<void>(resolve => { finish = resolve })
+  let forwarded: AbortSignal | undefined
+  const { store, service } = fixture(t, {
+    listModels: async ({ signal }: { signal?: AbortSignal }) => { forwarded = signal; await gate; return [model] },
+    getQuota: async ({ signal }: { signal?: AbortSignal }) => { forwarded = signal; await gate; return balance(20) },
+  })
+  const controller = new AbortController()
+  const pending = service.dispatch(path === '/quota' ? 'GET' : 'POST', path, {}, { signal: controller.signal })
+  controller.abort()
+  finish()
+  await assert.rejects(pending, { name: 'AbortError' })
+  assert.ok(forwarded?.aborted)
+  assert.deepEqual(store.snapshot('quota', 'models'), { quota: {}, models: [] })
+})
+
+test('a quota batch skips accounts removed while awaiting a worker', async t => {
+  let release!: () => void
+  const gate = new Promise<void>(resolve => { release = resolve })
+  let reads = 0
+  const { store, service } = fixture(t, { getQuota: async () => { reads++; await gate; return balance(20) } })
+  for (let i = 1; i <= 4; i++) store.saveSession(session, { userId: String(i) }, String(i), 'manual')
+  const pending = service.dispatch('POST', '/quotas/refresh')
+  assert.equal(reads, 4)
+  await service.dispatch('POST', '/accounts/remove', { id: store.account()!.id })
+  release()
+  const batch = await pending
+  assert.equal(batch.failed, 1)
+  assert.equal(reads, 4)
+})
+
+test('a superseded quota failure cannot mark a more recently verified balance as expired', async t => {
+  let reject!: (error: Error) => void
+  let calls = 0
+  const { service, store, id } = fixture(t, { getQuota: () => ++calls === 1 ? new Promise((_resolve, fail) => { reject = fail }) : balance(20) })
+  const pending = service.dispatch('GET', '/quota')
+  await service.dispatch('POST', '/quota/refresh')
+  reject(Object.assign(new Error('obsolete'), { status: 401 }))
+  await assert.rejects(pending, /obsolete/)
+  assert.equal(store.snapshot().health[id], undefined)
+  assert.equal(store.snapshot().quota[id].available, 20)
+})
+
+test('a reserved upstream alias cannot consume the last catalog slot or override user preferences', async t => {
+  const rows = Array.from({ length: 200 }, (_, index) => ({ ...model, id: String(index), modelItemKey: String(index) }))
+  const { service } = fixture(t, { listModels: async () => [...rows, { ...model, id: 'image-gen', images: true }] })
+  await service.dispatch('POST', '/models/discover')
+  const catalog = service.getModels()
+  assert.equal(catalog.length, 201)
+  assert.equal(catalog[200].id, 'image-gen')
+  assert.equal(catalog[200].source, 'fallback')
+  assert.equal(catalog[200].images, false)
+})
+
+test('catalog refresh retains the saved effort and last supported level across an expanded upstream menu', async t => {
+  const reasoningLevels = Array.from({ length: 125 }, (_, level) => ({ level, id: String(level), name: '档位' + level }))
+  const row = { ...model, reasoning: true, thinking: 'enabled' as const }
+  const { service, store } = fixture(t, { listModels: async () => [{ ...row, reasoningLevels }] })
+  store.mutate(state => { state.models = [{ ...row, reasoningLevels: [reasoningLevels[71]], defaultReasoningEffort: '71' }] })
+  await service.dispatch('POST', '/models/discover')
+  const [saved] = new DockStore(store.directory).snapshot().models
+  assert.equal(saved.defaultReasoningEffort, '71')
+  assert.equal(saved.reasoningLevels?.length, 20)
+  assert.equal(saved.reasoningLevels?.at(-1)?.level, 100)
+})
+
+test('a model with a shared key retains its own settings over earlier aliases', async t => {
+  const { service, store } = fixture(t, { listModels: async () => [model] })
+  store.mutate(state => { state.models = [{ ...model, id: 'other-alias', images: true, enabled: false }, model] })
+  await service.dispatch('POST', '/models/discover')
+  const [saved] = service.getModels()
+  assert.equal(saved.enabled, true)
+  assert.equal(saved.images, false)
+})

@@ -49,6 +49,7 @@ export function createThinkingLoopGuard(options: ThinkingLoopGuardOptions = {}):
   let tail = ''
   let observedChars = 0
   let runChars = 0
+  let trailingSpace = true
   let hit: ThinkingLoopDiagnostics | undefined
 
   return {
@@ -58,16 +59,20 @@ export function createThinkingLoopGuard(options: ThinkingLoopGuardOptions = {}):
       if (hit || delta === '') return false
       observedChars += delta.length
       tail = (tail + delta).slice(-windowChars)
-      const lines = tail.split('\n').map(line => line.trim()).filter(Boolean)
+      const lines = tail.split(/\r\n?|\n/).map(line => line.trim()).filter(Boolean)
       const unique = new Set(lines)
       const totalChars = lines.reduce((sum, line) => sum + line.length, 0)
       const distinctChars = [...unique].reduce((sum, line) => sum + line.length, 0)
       const ratio = totalChars === 0 ? 1 : distinctChars / totalChars
       if (lines.length < minLines || ratio >= maxRatio) {
         runChars = 0
+        trailingSpace = true
         return false
       }
-      runChars += delta.length
+      // Count a separator once, even if blank lines or indentation span
+      // several chunks after a short repeated passage.
+      runChars += delta.replace(/\s+/g, ' ').length - (trailingSpace && /^\s/.test(delta) ? 1 : 0)
+      trailingSpace = /\s$/.test(delta)
       if (runChars < minLoopChars) return false
       hit = { observedChars, lines: lines.length, distinctLines: unique.size, distinctCharRatio: ratio, runChars }
       return true

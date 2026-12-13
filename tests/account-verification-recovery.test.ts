@@ -272,15 +272,16 @@ test('reading request status does not label a normal active generation as paused
 test('cooldown status expires by time and never starts a browser or verification', t => {
   const f = fixture(t)
   resumeAccountScheduler(f.account.id)
-  let now = Date.now()
-  vi.spyOn(Date, 'now').mockImplementation(() => now)
+  vi.useFakeTimers()
+  t.onTestFinished(() => { vi.useRealTimers() })
+  const now = Date.now()
   const cooling = f.scheduler.backoff()
   const status = f.service.state().accountRequests[f.account.id]
   assert.equal(status?.state, 'cooldown')
   assert.equal(status?.code, 'REQUEST_COOLDOWN')
   assert.equal(status?.retryAt, new Date(now + cooling.retryAfterMs).toISOString())
   assert.equal(f.service.diagnostics().report.coolingAccountCount, 1)
-  now += cooling.retryAfterMs
+  vi.advanceTimersByTime(cooling.retryAfterMs)
   assert.equal(f.service.state().accountRequests[f.account.id], undefined)
   assert.equal(f.service.diagnostics().report.coolingAccountCount, 0)
   assert.equal(f.launches(), 0)

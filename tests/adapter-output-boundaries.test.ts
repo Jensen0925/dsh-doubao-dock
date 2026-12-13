@@ -51,6 +51,16 @@ async function output(text: string, ending: Ending, fragmented = false): Promise
   return collect(adapter.stream({ model: model.id, tools, signal: controller.signal }))
 }
 
+test.each(['done', 'error', 'cancelled', 'eof'] as const)('each streamed text delta is independently UTF-8 encodable on %s', async ending => {
+  const text = '前😀后𠮷。'
+  for (const fragmented of [false, true]) {
+    const chunks = await output(text, ending, fragmented)
+    const encoded = chunks.flatMap(chunk => chunk.type === 'text-delta' ? [Buffer.from(chunk.text)] : [])
+    assert.equal(Buffer.concat(encoded).toString(), text)
+    assertClosedOnce(chunks)
+  }
+})
+
 test.each([false, true])('cancellation after a text block ends closes every block once (reasoning: %s)', async reasoning => {
   const controller = new AbortController()
   const adapter = fixture(async function* () {

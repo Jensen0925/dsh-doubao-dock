@@ -157,3 +157,35 @@ test('model configuration compares revisions across views and preserves that rev
     assert.equal(restarted.state().modelRevision, baseline + 2, 'unrelated state writes cannot conflict with a model draft')
   } finally { await restarted?.dispose(); await f.close() }
 })
+
+test('large valid catalogs remain editable over HTTP without raising unrelated route limits', async () => {
+  const f = fixture(async () => ({ latencyMs: 1 }))
+  const http = await httpFixture(f.service)
+  try {
+    const reasoningLevels = Array.from({ length: 15 }, (_, level) => ({ id: String(level), name: '推理档位' + level, level }))
+    const models = Array.from({ length: 200 }, (_, i) => ({ ...model, id: 'model-' + i, modelItemKey: String(i), reasoning: true, reasoningLevels }))
+    const payload = { expectedRevision: f.service.state().modelRevision, models }
+    assert.ok(Buffer.byteLength(JSON.stringify(payload)) > 128 * 1024)
+    assert.equal((await post(http.url + '/models/save', payload)).status, 200)
+    assert.equal(new DockStore(f.directory).snapshot().models.length, models.length)
+    assert.equal((await post(http.url + '/activities/clear', payload)).status, 413)
+  } finally { await http.close(); await f.close() }
+})
+
+test('invalid media types and malformed UTF-8 cannot silently change an account name', async () => {
+  const f = fixture(async () => ({ latencyMs: 1 }))
+  const http = await httpFixture(f.service)
+  try {
+    const save = (type: string, body: string | Uint8Array<ArrayBuffer>) => fetch(http.url + '/accounts/save', {
+      method: 'POST', headers: { 'content-type': type }, body,
+    })
+    const body = JSON.stringify({ id: f.account.id, label: 'valid' })
+    assert.equal((await save('application/jsonp', body)).status, 415)
+    const malformed = new TextEncoder().encode(body)
+    malformed[body.indexOf('valid')] = 0xff
+    assert.equal((await save('application/json', malformed)).status, 400)
+    assert.equal(f.store.account()?.label, 'Offline')
+    assert.equal((await save('Application/JSON; charset=UTF-8', body)).status, 200)
+    assert.equal(f.store.account()?.label, 'valid')
+  } finally { await http.close(); await f.close() }
+})

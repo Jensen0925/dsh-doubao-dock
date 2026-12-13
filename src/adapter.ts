@@ -3,7 +3,7 @@ import { createHash, randomUUID } from 'node:crypto'
 import type { Account, ModelConfig } from './types.js'
 import { DOUBAO_PROMPT_MAX_BYTES, DoubaoClient, DoubaoError, WorkRequestError, type DoubaoClientOptions, type WorkInputImage } from './doubao/client.js'
 import { mergeImage, type DoubaoImage } from './doubao/protocol.js'
-import { MAX_INPUT_IMAGE_BYTES, MAX_INPUT_IMAGES } from './doubao/image-input.js'
+import { MAX_INPUT_IMAGE_BYTES, MAX_INPUT_IMAGES, validateWorkImages } from './doubao/image-input.js'
 import { createThinkingLoopGuard, thinkingGuardEnabled } from './doubao/thinking-guard.js'
 import { acquireAccountGeneration } from './doubao/generation-queue.js'
 import { getAccountScheduler } from './doubao/request-scheduler.js'
@@ -12,7 +12,7 @@ import { buildToolContract, parseToolCalls, validateDeclaredToolCalls, type Inbo
 import { imageRoutingRule, nativeImageModel, nativeImageTool, NATIVE_IMAGE_TOOL, providerImageTool } from './doubao/image-routing.js'
 import { isolatedHostTools, TOOL_ISOLATION_RULE, TOOL_POLICY_VERSION } from './doubao/tool-policy.js'
 import { requiresSubscription } from './model-access.js'
-import { LlmAdapterBase } from './protocol/host.js'
+import { hostImageTarget, LlmAdapterBase } from './protocol/host.js'
 import { ConversationCapacityError, MAX_CONTEXT_MESSAGE_HASHES, MemoryConversationStore, type ConversationStore, type WorkConversation } from './conversations.js'
 
 export const PROVIDER_ID = 'doubao'
@@ -72,8 +72,22 @@ class ImageOffloadRequiredError extends DoubaoError {
   }
 }
 interface ImageAttachmentService {
-  readImageRequest?: (ref: Record<string, unknown>, target: object, signal?: AbortSignal) => Promise<{ data: Uint8Array; mediaType: string }>
+  readImageRequest?: (ref: Record<string, unknown>, target: ReturnType<typeof hostImageTarget>, signal?: AbortSignal) => Promise<{ data: Uint8Array; mediaType: string; width?: number; height?: number }>
   readImage?: (ref: Record<string, unknown>, signal?: AbortSignal) => Promise<{ data: Uint8Array }>
+}
+
+// Older hosts may ignore the cancellation signal. Their local reads have no
+// cloud side effects, so a late result need not hold the account lease.
+async function waitForAttachment<T>(read: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return read
+  let abort!: () => void
+  const cancelled = new Promise<never>((_, reject) => {
+    abort = () => reject(signal.reason)
+    signal.addEventListener('abort', abort, { once: true })
+    if (signal.aborted) abort()
+  })
+  try { return await Promise.race([read, cancelled]) }
+  finally { signal.removeEventListener('abort', abort) }
 }
 
 /** Title helpers must not create a second account-backed Doubao conversation. */
@@ -263,8 +277,9 @@ export class DoubaoAdapter extends LlmAdapterBase {
     return { mode: 'normal', maxRetries: 0, retryableCodes: ['TRANSPORT', 'SERVER'], initialDelayMs: 1000, maxDelayMs: 15000, jitterRatio: 0.2 }
   }
   imageRequestPricing(): undefined { return undefined }
-  imageRequestTarget(_provider: string, _model: string, image: { width: number; height: number; bytes: number }): object {
-    return { width: image.width, height: image.height, maxBytes: Math.min(image.bytes, MAX_INPUT_IMAGE_BYTES) }
+  imageRequestTarget(_provider: string, _model: string, image: { width: number; height: number; bytes: number }) {
+    const maxBytes = Number.isSafeInteger(image.bytes) && image.bytes > 0 ? Math.min(image.bytes, MAX_INPUT_IMAGE_BYTES) : MAX_INPUT_IMAGE_BYTES
+    return hostImageTarget(image.width, image.height, maxBytes)
   }
   async listModels(provider: string): Promise<Record<string, unknown>[]> {
     return provider === PROVIDER_ID ? this.deps.getModels().filter(model => model.enabled && model.mode === 'work').map(model => ({
@@ -285,7 +300,10 @@ export class DoubaoAdapter extends LlmAdapterBase {
   async prepareCall(provider: string, id: string, signal?: AbortSignal): Promise<{ model: Record<string, unknown>; stream: (options: GenerateOptions) => AsyncGenerator<HostChunk> }> {
     // Resolve metadata and the executable request from one configuration version.
     const snapshot = structuredClone(this.configuredModel(provider, id, signal))
-    return { model: modelInfo(provider, snapshot), stream: options => this.run({ ...options, model: id }, snapshot) }
+    return { model: modelInfo(provider, snapshot), stream: options => {
+      const combined = signal && options.signal ? AbortSignal.any([signal, options.signal]) : signal ?? options.signal
+      return this.run({ ...options, model: id, signal: combined }, snapshot)
+    } }
   }
   stream(options: GenerateOptions): AsyncGenerator<HostChunk> {
     const configured = this.deps.getModels().find(model => model.id === options.model)
@@ -305,15 +323,19 @@ export class DoubaoAdapter extends LlmAdapterBase {
     const ref = image.block.attachment
     if (!ref || typeof ref !== 'object' || Array.isArray(ref)) throw new DoubaoError('图片附件引用无效，请重新上传图片。', 'INVALID_IMAGE', 422, undefined, true)
     const attachment = ref as Record<string, unknown>
+    let { width, height } = attachment
     let data: Uint8Array, mediaType: unknown
     try {
       const service = this.deps.attachments?.() as ImageAttachmentService | undefined
       if (typeof service?.readImageRequest === 'function') {
         const target = this.imageRequestTarget(PROVIDER_ID, model.id, { width: attachment.width as number, height: attachment.height as number, bytes: attachment.bytes as number })
-        const image = await service.readImageRequest(attachment, target, signal)
-        data = image.data; mediaType = image.mediaType
+        const encoded = await waitForAttachment(service.readImageRequest(attachment, target, signal), signal)
+        data = encoded.data; mediaType = encoded.mediaType
+        // The host may shrink the raster to meet the encoded byte limit.
+        width = encoded.width ?? width
+        height = encoded.height ?? height
       } else if (typeof service?.readImage === 'function') {
-        data = (await service.readImage(attachment, signal)).data; mediaType = attachment.mediaType
+        data = (await waitForAttachment(service.readImage(attachment, signal), signal)).data; mediaType = attachment.mediaType
       } else throw new Error('Image attachment service unavailable')
     } catch (error) {
       signal?.throwIfAborted()
@@ -321,12 +343,14 @@ export class DoubaoAdapter extends LlmAdapterBase {
       throw new DoubaoError('图片附件无法读取，请重新上传图片后重试。', 'IMAGE_READ_FAILED', 422, undefined, true)
     }
     signal?.throwIfAborted()
-    if (!(data instanceof Uint8Array) || !data.byteLength || typeof mediaType !== 'string' || !/^image\/[a-z0-9.+-]+$/i.test(mediaType)) {
-      throw new DoubaoError('图片附件内容或格式无效，请重新上传图片。', 'INVALID_IMAGE', 422, undefined, true)
-    }
+    // A legacy attachment service may ignore the requested byte budget.
+    // Validate before reading more attachments or invalidating a saved prefix.
+    if (typeof mediaType !== 'string') throw new DoubaoError('图片附件格式无效，请重新上传图片。', 'INVALID_IMAGE', 422, undefined, true)
+    try { validateWorkImages([{ data, mediaType }]) }
+    catch { throw new DoubaoError('图片附件内容、格式无效或超过 20 MiB，请重新上传图片。', 'INVALID_IMAGE', 422, undefined, true) }
     return { data, mediaType, name: image.name,
-      ...(typeof attachment.width === 'number' ? { width: attachment.width } : {}),
-      ...(typeof attachment.height === 'number' ? { height: attachment.height } : {}),
+      ...(typeof width === 'number' ? { width } : {}),
+      ...(typeof height === 'number' ? { height } : {}),
     }
   }
   private reportFailure(error: unknown, signal?: AbortSignal, account?: Account): void {
@@ -382,10 +406,13 @@ export class DoubaoAdapter extends LlmAdapterBase {
       // A failed attempt fully settles its reader, task responder and temp directory
       // before the callback can bind another account.
       for await (const chunk of this.runAttempt(options, model, current, progress, error => { failure = error })) {
-        if (chunk.type === 'finish' && chunk.reason.kind === 'error') terminal = chunk
+        // Hosts can stop polling as soon as they see finish. Drain the attempt's
+        // finally block first so the next turn can acquire both leases.
+        if (chunk.type === 'finish') terminal = chunk
         else { progress(); yield chunk }
       }
-      if (!terminal) return
+      if (terminal?.type !== 'finish') return
+      if (terminal.reason.kind !== 'error') { yield terminal; return }
       const accountFailure = failure instanceof DoubaoError && ['QUOTA_EXHAUSTED', 'ACCOUNT_RATE_LIMITED'].includes(failure.code) && (failure.status === undefined || failure.status === 402 || failure.status === 429)
       let nextCalled = false
       if (!progressed && accountFailure && current && !options.signal?.aborted && attemptedIds.size < 50) {
@@ -470,8 +497,11 @@ export class DoubaoAdapter extends LlmAdapterBase {
       // immediately. Read its cursor only after the preceding account job settles.
       const accountLease = acquireAccountGeneration(current.id, options.signal)
       releaseAccount = typeof accountLease === 'function' ? accountLease : await accountLease
-      options.signal?.throwIfAborted()
-      if (this.deps.isAccountCurrent && !this.deps.isAccountCurrent(current)) throw new DoubaoError('账号已移除或会话已更新，请重新发起请求。', 'ACCOUNT_CHANGED', 409, undefined, true)
+      const assertCurrent = () => {
+        options.signal?.throwIfAborted()
+        if (this.deps.isAccountCurrent && !this.deps.isAccountCurrent(current)) throw new DoubaoError('账号已移除或会话已更新，请重新发起请求。', 'ACCOUNT_CHANGED', 409, undefined, true)
+      }
+      assertCurrent()
       const client = this.client(structuredClone(current))
       let conversation: WorkConversation | undefined = sessionId ? this.conversations.get(sessionId, current) : undefined
       if (sessionId) releaseCapacity = this.conversations.reserve?.(sessionId, current)
@@ -484,7 +514,7 @@ export class DoubaoAdapter extends LlmAdapterBase {
       if (conversation && (conversation.requestMode ?? 'task') !== requestMode) conversation = undefined
       const startedWithContinuation = conversation !== undefined
       let project = this.deps.project?.()
-      if (!startedWithContinuation && this.deps.resolveProject) project = await this.deps.resolveProject(current, options.signal) ?? project
+      let resolveProject = !startedWithContinuation
       const context = {
         systemHash: semanticHash({ system: options.system ?? '', model: { id: model.id, modelItemKey: model.modelItemKey, mode: model.mode }, toolPolicy: TOOL_POLICY_VERSION }),
         toolsHash: semanticHash(tools),
@@ -499,6 +529,9 @@ export class DoubaoAdapter extends LlmAdapterBase {
       let prompt = incremental && previous ? messages.slice(previous.messageHashes.length).map(message => message.text).join('\n\n') : fullPrompt()
       const imageReads = new Map<Block, Promise<WorkInputImage>>()
       const inputImages = async (): Promise<WorkInputImage[]> => {
+        // A private tool result on an existing thread has no attachments.
+        // Only a full replay of the prompt needs the historical images again.
+        if (incremental && generatedInternally) return []
         const selected = incremental && previous ? messages.slice(previous.messageHashes.length) : messages
         const attachments = selected.flatMap(message => message.images)
         // Harness offloads from the whole history, including any proven prefix.
@@ -509,6 +542,7 @@ export class DoubaoAdapter extends LlmAdapterBase {
           let read = imageReads.get(image.block)
           if (!read) { read = this.readInputImage(image, model, options.signal); imageReads.set(image.block, read) }
           result.push({ ...await read, name: image.name })
+          assertCurrent()
         }
         return result
       }
@@ -529,10 +563,18 @@ export class DoubaoAdapter extends LlmAdapterBase {
         for (;;) {
           const guard = thinkingGuardEnabled() ? createThinkingLoopGuard() : undefined
           let reasoningStopped = false
-          let receivedOutput = false
+          // A cursor or ACK also proves progress, even before visible text.
+          // Use the same evidence for account failover and fresh-thread retries.
+          let accepted = false
+          const markProgress = (): void => { accepted = true; progress() }
+          const uploadedImages = hasInputImages ? await inputImages() : []
+          assertCurrent()
+          if (resolveProject && this.deps.resolveProject) {
+            project = await this.deps.resolveProject(current, options.signal) ?? project
+            resolveProject = false
+            assertCurrent()
+          }
           try {
-            const uploadedImages = hasInputImages ? await inputImages() : []
-            options.signal?.throwIfAborted()
             if (sessionId && conversation) {
               // Local image admission leaves the cloud untouched. Invalidate the
               // prefix only once a request can change the cloud thread, even without an ACK.
@@ -540,7 +582,7 @@ export class DoubaoAdapter extends LlmAdapterBase {
               conversation = { ...cursor, requestMode }
               if (!generatedInternally) this.conversations.set(sessionId, current, conversation)
             }
-            for await (const event of client.streamWorkChat(prompt, { model, reasoningEffort, requestMode, requestKind: compaction ? 'compaction' : 'harness', declaredTools: tools, ...(uploadedImages.length ? { images: uploadedImages } : {}), ...(imageTurn ? { skill: 'imageGen' as const } : {}), ...(project ? { project } : {}), signal: options.signal, onProgress: progress, ...(conversation ? { conversation, clearContext: !incremental } : {}) })) {
+            for await (const event of client.streamWorkChat(prompt, { model, reasoningEffort, requestMode, requestKind: compaction ? 'compaction' : 'harness', declaredTools: tools, ...(uploadedImages.length ? { images: uploadedImages } : {}), ...(imageTurn ? { skill: 'imageGen' as const } : {}), ...(project ? { project } : {}), signal: options.signal, onProgress: markProgress, ...(conversation ? { conversation, clearContext: !incremental } : {}) })) {
               if (sessionId && event.conversation) {
                 const { context: _upstreamContext, ...cursor } = event.conversation
                 conversation = { ...(conversation?.conversationId === cursor.conversationId ? conversation : {}), ...cursor, requestMode }
@@ -548,8 +590,7 @@ export class DoubaoAdapter extends LlmAdapterBase {
               }
               // An ACK can arrive with cancellation: retain its accepted thread before stopping output.
               options.signal?.throwIfAborted()
-              if (event.text || event.reasoning || event.images?.length || event.conversationId || event.toolCalls?.length || event.handoff || event.done) progress()
-              receivedOutput ||= Boolean(event.text || event.reasoning || event.images?.length || event.toolCalls?.length || event.handoff)
+              if (event.text || event.reasoning || event.images?.length || event.conversationId || event.conversation || event.toolCalls?.length || event.handoff || event.done) markProgress()
               if (event.reasoning) {
                 if (!reasoningStopped && guard?.observe(event.reasoning)) reasoningStopped = true
                 if (!reasoningStopped) {
@@ -574,6 +615,9 @@ export class DoubaoAdapter extends LlmAdapterBase {
                     const atLineStart = lineStart > 0 || textAtLineStart
                     if (atLineStart && /^ {0,3}`{0,2}$/.test(pendingText.slice(lineStart))) safeEnd = Math.min(safeEnd, lineStart)
                   }
+                  // The host may UTF-8 encode each delta separately. Keep both
+                  // UTF-16 code units of a supplementary character together.
+                  if (safeEnd > 0 && /[\uD800-\uDBFF]/.test(pendingText[safeEnd - 1])) safeEnd--
                   const ready = pendingText.slice(0, safeEnd)
                   pendingText = pendingText.slice(safeEnd)
                   yield* emitText(ready)
@@ -590,7 +634,7 @@ export class DoubaoAdapter extends LlmAdapterBase {
               && !toolCorrectionUsed
               && error instanceof WorkRequestError && error.code === 'INVALID_REQUEST'
               && error.upstreamCode === 710020202 && error.promptBytes <= DOUBAO_PROMPT_MAX_BYTES
-              && !receivedOutput && !textBlock && !reasoningBlock && !pendingText && !localCalls.length && !images.length && !ended
+              && !accepted && !textBlock && !reasoningBlock && !pendingText && !localCalls.length && !images.length && !ended
             if (!retryable) throw error
             // Finish cleanup of the rejected continuation before trying the full history once.
             const freshPrompt = fullPrompt()
@@ -598,7 +642,7 @@ export class DoubaoAdapter extends LlmAdapterBase {
             this.conversations.forget(sessionId, current)
             retriedFresh = true
             conversation = undefined
-            if (!project && this.deps.resolveProject) project = await this.deps.resolveProject(current, options.signal)
+            resolveProject = !project
             incremental = false
             prompt = freshPrompt
             pendingText = ''
@@ -611,7 +655,6 @@ export class DoubaoAdapter extends LlmAdapterBase {
           }
         }
         if (!ended) throw new DoubaoError('工作响应未完成，未执行模型提出的工具调用。', 'STREAM_CLOSED', 502)
-        if (compaction && images.length && !textBlock) throw new DoubaoError('上下文压缩未返回文本摘要。', 'EMPTY_RESPONSE', 502)
         const parsed = takePendingText()
         const checkedNative = validateDeclaredToolCalls(localCalls, tools)
         if (parsed.rejectedCalls || checkedNative.rejected) {
@@ -621,12 +664,15 @@ export class DoubaoAdapter extends LlmAdapterBase {
           const canCorrect = parsed.rejectedCalls && !checkedNative.rejected && !localCalls.length
             && !toolCorrectionUsed && !generatedInternally && !imageTurn && !compaction && !images.length
             && !parsedReasons.includes('unknown-tool')
+            && !parsedToolNames.some(providerImageTool)
             && !parsed.calls.some(call => call.name === NATIVE_IMAGE_TOOL || providerImageTool(call.name))
-          const correction = canCorrect ? correctedToolPrompt(fullPrompt(), tools, parsedReasons, parsedToolNames) : undefined
+          const repairTools = tools.filter(tool => tool.function?.name !== NATIVE_IMAGE_TOOL)
+          const correction = canCorrect ? correctedToolPrompt(buildWorkPrompt(options, repairTools), repairTools, parsedReasons, parsedToolNames) : undefined
           if (correction) {
             // The rejected call never left this adapter. Replay only Host history
             // and the bounded schema guidance, clearing the cloud-side reply.
             toolCorrectionUsed = true
+            tools = repairTools
             incremental = false
             prompt = correction
             pendingText = ''
@@ -641,11 +687,13 @@ export class DoubaoAdapter extends LlmAdapterBase {
           throw invalidToolCallError(rejectionReasons, tools, toolCorrectionUsed)
         }
         yield* emitText(parsed.text)
+        if (compaction && !textBlock?.text.trim()) throw new DoubaoError('上下文压缩未返回文本摘要。', 'EMPTY_RESPONSE', 502)
+        if (imageTurn && !images.length) throw new DoubaoError('豆包未返回生成图片，未自动重试或转用第三方服务。', 'EMPTY_IMAGE_RESPONSE', 502)
         // Native local-command handoff wins to avoid executing the same action twice.
         calls = localCalls.length ? checkedNative.calls : parsed.calls
         const internalCalls = [...localCalls, ...parsed.calls].filter(call => call.name === NATIVE_IMAGE_TOOL)
         if (internalCalls.length) {
-          if (!imageCapability || generatedInternally || calls.length !== 1 || calls[0]?.name !== NATIVE_IMAGE_TOOL || parsed.rejectedCalls
+          if (!imageCapability || generatedInternally || internalCalls.length !== 1 || calls.length !== 1 || calls[0]?.name !== NATIVE_IMAGE_TOOL || parsed.rejectedCalls
             || [...localCalls, ...parsed.calls].some(call => call.name !== NATIVE_IMAGE_TOOL) || images.length) {
             throw new DoubaoError('豆包生图必须单独调用，一轮仅生成一张图片；未执行重复、混合或无效的生图调用。', 'INVALID_TOOL_CALL', 422)
           }
@@ -658,13 +706,14 @@ export class DoubaoAdapter extends LlmAdapterBase {
           if (checked.rejectedCalls || !args?.prompt.trim() || hasCurrentImage) throw new DoubaoError(hasCurrentImage
             ? '豆包原生生图暂不支持参考图或改图，未发送生图请求。'
             : '豆包生图描述无效，未发送生图请求。', hasCurrentImage ? 'UNSUPPORTED_IMAGE_INPUT' : 'INVALID_TOOL_CALL', 422)
-          options.signal?.throwIfAborted()
+          assertCurrent()
           // Host history does not contain this private tool pair. Its next turn
           // must replay full history instead of claiming an identical cloud prefix.
           if (sessionId) this.conversations.forget(sessionId, current)
           generatedInternally = true
           progress()
           const imageProject = await this.deps.resolveProject?.(current, options.signal) ?? this.deps.project?.() ?? project
+          assertCurrent()
           const generated: DoubaoImage[] = []
           let imageEnded = false
           for await (const event of client.streamWorkChat('生成图片：' + args.prompt.trim(), {

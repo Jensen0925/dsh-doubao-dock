@@ -83,6 +83,22 @@ test('bounded responses count bytes, preserve split UTF-8, and cancel oversized 
   assert.equal(cancelled, true)
 })
 
+test('bounded response reads consume a reusable byte buffer before the next pull', async () => {
+  const expected = '界😀'
+  const bytes = new TextEncoder().encode(expected)
+  const scratch = new Uint8Array(1)
+  let offset = 0
+  const response = new Response(new ReadableStream<Uint8Array>({
+    pull(controller) {
+      if (offset === bytes.length) return controller.close()
+      scratch[0] = bytes[offset++]
+      controller.enqueue(scratch)
+    },
+  }, { highWaterMark: 0 }))
+  assert.equal(await readBoundedResponse(response, bytes.length), expected)
+  assert.equal(response.body?.locked, false)
+})
+
 test('cancellation releases a stalled body even when the source ignores the fetch signal and cancellation', async () => {
   const controller = new AbortController()
   let cancelled = false
@@ -93,6 +109,24 @@ test('cancellation releases a stalled body even when the source ignores the fetc
   assert.equal(cancelled, true)
   assert.equal(response.body?.locked, false)
   await assert.rejects(readBoundedResponse(Response.json({}), 16, controller.signal), { name: 'AbortError' })
+})
+
+test.each([true, false])('cancellation stops synchronous body pulls and takes priority over byte limits (pre-aborted: %s)', async before => {
+  const controller = new AbortController()
+  let pulls = 0, cancellations = 0
+  const response = new Response(new ReadableStream<Uint8Array>({
+    pull(stream) {
+      pulls++
+      stream.enqueue(new Uint8Array(1))
+      controller.abort()
+    },
+    cancel() { cancellations++; return new Promise(() => {}) },
+  }, { highWaterMark: 0 }))
+  if (before) controller.abort()
+  await assert.rejects(readBoundedResponse(response, 16, controller.signal), { name: 'AbortError' })
+  assert.equal(pulls, before ? 0 : 1)
+  assert.equal(cancellations, 1)
+  assert.equal(response.body?.locked, false)
 })
 
 test('identity reads reject oversized JSON and time out stalled bodies that ignore fetch abort', async () => {

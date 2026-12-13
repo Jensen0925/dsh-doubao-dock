@@ -63,7 +63,7 @@ function identityErrorCode(value: unknown): BridgeIdentityErrorCode | undefined 
 }
 
 export interface BridgeTransport {
-  available(port: number): Promise<boolean>
+  available(port: number, signal?: AbortSignal): Promise<boolean>
   ensure(port: number, options?: BridgeEnsureOptions): Promise<boolean>
   /** Runs synchronously after page credentials are verified and immediately before the business fetch is released. */
   stream(url: string, body: string, port: number, signal?: AbortSignal, onResponse?: (response: BridgeResponseMetadata) => void, expectedUserId?: string, onDispatch?: () => void): AsyncIterable<string>
@@ -258,22 +258,33 @@ async function debugPortAvailable(port: number, signal?: AbortSignal): Promise<b
   return response?.ok === true
 }
 
-function run(file: string, args: string[], timeout: number, signal?: AbortSignal): Promise<{ stdout: string; stderr: string }> {
+interface RunOptions { allowNonZeroExit?: boolean }
+
+function run(file: string, args: string[], timeout: number, signal?: AbortSignal, options: RunOptions = {}): Promise<{ stdout: string; stderr: string }> {
   signal?.throwIfAborted()
-  return new Promise((resolve, reject) => execFile(file, args, { timeout, signal, windowsHide: true }, (error, stdout, stderr) => error ? reject(error) : resolve({ stdout: String(stdout), stderr: String(stderr) })))
+  return new Promise((resolve, reject) => execFile(file, args, { timeout, signal, windowsHide: true }, (error, stdout, stderr) => {
+    if (signal?.aborted) return reject(signal.reason)
+    if (error) {
+      const exited = typeof error.code === 'number' && !error.killed && !error.signal
+      if (!options.allowNonZeroExit || !exited || !stdout?.trim()) return reject(error)
+    }
+    resolve({ stdout: String(stdout), stderr: String(stderr) })
+  }))
 }
 
 /** Windows PowerShell otherwise writes paths in the console's legacy code page. */
-function runWindowsDiscovery(script: string, signal?: AbortSignal): Promise<{ stdout: string; stderr: string }> {
-  return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ${script}`], 6000, signal)
+function runWindowsDiscovery(script: string, signal?: AbortSignal, options?: RunOptions): Promise<{ stdout: string; stderr: string }> {
+  return run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', `[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ${script}`], 6000, signal, options)
 }
 
 /** A running process is the best source; install records and known paths follow. */
 async function windowsRunningClient(signal?: AbortSignal): Promise<string | undefined> {
   try {
-    const { stdout } = await runWindowsDiscovery("Get-Process -Name DoubaoWork,Doubao -ErrorAction SilentlyContinue | Sort-Object @{Expression={if($_.ProcessName -eq 'DoubaoWork'){0}else{1}}} | Select-Object -ExpandProperty Path", signal)
+    const { stdout } = await runWindowsDiscovery("Get-Process -Name DoubaoWork,Doubao -ErrorAction SilentlyContinue | Sort-Object @{Expression={if($_.ProcessName -eq 'DoubaoWork'){0}else{1}}} | Select-Object -ExpandProperty Path", signal, { allowNonZeroExit: true })
     for (const executable of stdout.split(/\r?\n/).map(value => value.trim()).filter(Boolean)) {
-      if (/(?:^|[\\/])Doubao(?:Work)?\.exe$/i.test(executable) && existsSync(executable)) return executable
+      if (!win32.isAbsolute(executable) || !/[\\/]Doubao(?:Work)?\.exe$/i.test(executable)) continue
+      const client = windowsClientAt(win32.dirname(executable), win32.basename(executable))
+      if (client) return client
     }
   } catch { signal?.throwIfAborted() }
   return undefined
@@ -281,12 +292,27 @@ async function windowsRunningClient(signal?: AbortSignal): Promise<string | unde
 
 function registryPath(value: string): string {
   const trimmed = value.trim()
-  const quoted = trimmed.match(/^"([^"]+)"/)?.[1]
-  return (quoted ?? trimmed.split(/\s+/)[0] ?? '').replace(/,\d+$/, '')
+  if (trimmed.startsWith('"')) return trimmed.match(/^"([^"]+)"/)?.[1] ?? ''
+  // An unquoted DisplayIcon can contain spaces and a trailing icon index.
+  return trimmed.match(/^(.+?\.(?:exe|ico|dll))(?=\s|,-?\d+$|$)/i)?.[1] ?? ''
+}
+
+/** The top-level launcher can discard arguments intended for the app executable. */
+function windowsClientAt(directory: string, filename: string): string | undefined {
+  if (win32.basename(directory).toLowerCase() !== 'app') {
+    const app = win32.join(directory, 'app', filename)
+    if (existsSync(app)) return app
+  }
+  const executable = win32.join(directory, filename)
+  return existsSync(executable) ? executable : undefined
 }
 
 /** The uninstall entry survives after the client is closed and may live on any drive. */
-async function windowsInstalledClient(signal?: AbortSignal): Promise<string | undefined> {
+async function windowsInstalledClient(env: NodeJS.ProcessEnv, signal?: AbortSignal): Promise<string | undefined> {
+  const roots = new Set([
+    env.LOCALAPPDATA, env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramW6432,
+    'C:\\Program Files', 'C:\\Program Files (x86)',
+  ].filter((value): value is string => Boolean(value)))
   try {
     // Check Work first: both products may be installed, but one is more likely
     // to have the signed page that this bridge needs. Do not stop at the first
@@ -299,20 +325,44 @@ async function windowsInstalledClient(signal?: AbortSignal): Promise<string | un
       ['Doubao', 'HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Doubao'],
       ['Doubao', 'HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Doubao'],
     ] as const
-    const script = `$entries=@(${entries.map(([name, key]) => `@{Name='${name}';Key='${key}'}`).join(',')}); foreach($e in $entries){$p=Get-ItemProperty -LiteralPath $e.Key -ErrorAction SilentlyContinue; if($p){if($p.DisplayIcon){Write-Output ($e.Name + '|' + $p.DisplayIcon)};if($p.UninstallString){Write-Output ($e.Name + '|' + $p.UninstallString)}}}`
-    const { stdout } = await runWindowsDiscovery(script, signal)
+    // Share one PowerShell startup with drive discovery. Missing registry keys
+    // may cause a nonzero exit even after another key produced a valid path.
+    const script = `
+      $entries=@(${entries.map(([name, key]) => `@{Name='${name}';Key='${key}'}`).join(',')})
+      foreach($e in $entries) {
+        $p = Get-ItemProperty -LiteralPath $e.Key -ErrorAction SilentlyContinue
+        if ($p.DisplayIcon) { Write-Output ($e.Name + '|' + $p.DisplayIcon) }
+        if ($p.UninstallString) { Write-Output ($e.Name + '|' + $p.UninstallString) }
+      }
+      try {
+        foreach ($drive in [System.IO.DriveInfo]::GetDrives()) {
+          if ($drive.DriveType -eq 'Fixed' -and $drive.IsReady) { Write-Output ('Drive|' + $drive.Name) }
+        }
+      } catch {}
+    `
+    const { stdout } = await runWindowsDiscovery(script, signal, { allowNonZeroExit: true })
     for (const line of stdout.split(/\r?\n/)) {
-      const separator = line.indexOf('|')
-      const clientName = separator >= 0 && line.slice(0, separator) === 'DoubaoWork' ? 'DoubaoWork' : 'Doubao'
-      const executableName = `${clientName}.exe`
-      const raw = registryPath(separator >= 0 ? line.slice(separator + 1) : line)
-      if (!raw) continue
-      const candidates = /(?:^|[\\/])Doubao(?:Work)?\.exe$/i.test(raw)
-        ? [raw]
-        : [win32.join(win32.dirname(raw), 'app', executableName), win32.join(win32.dirname(raw), executableName)]
-      for (const executable of candidates) if (existsSync(executable)) return executable
+      const drive = /^Drive\|([A-Za-z]:\\)$/.exec(line)?.[1]
+      if (drive) {
+        roots.add(win32.join(drive, 'Program Files'))
+        roots.add(win32.join(drive, 'Program Files (x86)'))
+        continue
+      }
+      const entry = /^(?:(Doubao(?:Work)?)\|)?([^|]+)$/.exec(line)
+      if (!entry) continue
+      const raw = registryPath(entry[2])
+      if (!win32.isAbsolute(raw)) continue
+      const filename = /[\\/]Doubao(?:Work)?\.exe$/i.test(raw) ? win32.basename(raw) : `${entry[1] ?? 'Doubao'}.exe`
+      const executable = windowsClientAt(win32.dirname(raw), filename)
+      if (executable) return executable
     }
   } catch { signal?.throwIfAborted() }
+  for (const root of roots) {
+    for (const client of ['DoubaoWork', 'Doubao']) {
+      const executable = windowsClientAt(win32.join(root, client), `${client}.exe`)
+      if (executable) return executable
+    }
+  }
   return undefined
 }
 
@@ -346,14 +396,7 @@ export async function discoverClientExe(platform = process.platform, env = proce
     // only a fallback.
     const running = await windowsRunningClient(signal)
     if (running) return running
-    const installed = await windowsInstalledClient(signal)
-    if (installed) return installed
-    const roots = [env.LOCALAPPDATA, env.ProgramFiles, env['ProgramFiles(x86)'], env.ProgramW6432, 'C:\\Program Files', 'C:\\Program Files (x86)'].filter((value): value is string => Boolean(value))
-    for (const root of new Set(roots)) {
-      for (const client of ['DoubaoWork', 'Doubao']) {
-        for (const executable of [win32.join(root, client, 'app', `${client}.exe`), win32.join(root, client, `${client}.exe`)]) if (existsSync(executable)) return executable
-      }
-    }
+    return windowsInstalledClient(env, signal)
   }
   const fallback = platform === 'darwin' ? '/Applications/Doubao.app/Contents/MacOS/Doubao' : platform === 'linux' ? '/opt/Doubao/doubao' : undefined
   return fallback && existsSync(fallback) ? fallback : undefined

@@ -89,7 +89,7 @@ function conversation(value: unknown): WorkConversation {
       return value
     }
     if (!Array.isArray(context.messageHashes) || context.messageHashes.length > MAX_CONTEXT_MESSAGE_HASHES) throw new Error(INVALID_BINDING)
-    result.context = { systemHash: hash(context.systemHash), toolsHash: hash(context.toolsHash), messageHashes: context.messageHashes.map(hash) }
+    result.context = { systemHash: hash(context.systemHash), toolsHash: hash(context.toolsHash), messageHashes: Array.from(context.messageHashes, hash) }
   }
   return result
 }

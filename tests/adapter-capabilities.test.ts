@@ -255,3 +255,36 @@ test('resolves a name-only project once, before a new conversation, and not on c
   assert.deepEqual(calls[0].project, { projectId: 'p1', projectName: 'Alpha' })
   assert.equal(calls[1].project, undefined)
 })
+
+test.each(['好', 'OK', '  \n  '])('compaction validates the entire summary after flushing buffered text %j', async text => {
+  const f = fixture(async function* () {
+    yield { text }
+    yield { images: [{ url: 'https://fixture.invalid/image.png' }] }
+    yield { done: true }
+  })
+  const rows = await collect(f.adapter.stream({ ...request, purpose: 'compaction' }))
+  const last = rows.at(-1)
+  assert.equal(textOf(rows), text)
+  assert.ok(last?.type === 'finish')
+  if (text.trim()) assert.equal(last.reason.kind, 'stop')
+  else assert.equal(last.reason.failure?.code, 'EMPTY_RESPONSE')
+})
+
+test.each(['cursor', 'ack', 'progress'] as const)('a continuation with %s cannot be retried as a fresh generation', async kind => {
+  let attempts = 0
+  const f = fixture(async function* (_prompt, options) {
+    attempts++
+    if (kind === 'cursor') yield { conversation: { conversationId: 'old-thread', messageIndex: 21 } }
+    else if (kind === 'ack') yield { conversationId: 'old-thread' }
+    else options.onProgress?.()
+    throw rejected()
+  }, model, boundStore())
+  const rows = await collect(f.adapter.stream(request))
+  assert.equal(attempts, 1)
+  const last = rows.at(-1)
+  assert.ok(last?.type === 'finish')
+  assert.equal(last.reason.failure?.code, 'INVALID_REQUEST')
+  const cursor = f.conversations.get('host', account)
+  assert.equal(cursor?.conversationId, 'old-thread')
+  if (kind === 'cursor') assert.equal(cursor?.messageIndex, 21)
+})

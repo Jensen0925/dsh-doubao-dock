@@ -50,6 +50,22 @@ test('empty and whitespace-only reasoning cannot trigger the guard', () => {
   assert.equal(guard.detected, false)
 })
 
+test('blank lines cannot turn a short repeated phrase into a sustained loop', () => {
+  const repeat = '嗯。\n'.repeat(50)
+  const padding = ' \t\n'.repeat(700)
+  for (const deltas of [[repeat, padding], [repeat + padding], [repeat, ...padding]]) {
+    const guard = createThinkingLoopGuard()
+    for (const delta of deltas) assert.equal(guard.observe(delta), false)
+  }
+})
+
+test('line-based guard recognizes bare CR and CRLF as well as LF', () => {
+  for (const newline of ['\r', '\r\n', '\n']) {
+    const guard = createThinkingLoopGuard()
+    assert.equal(guard.observe(('一直反复出现的句子。' + newline).repeat(250)), true)
+  }
+})
+
 test('explicit environment values disable only recognized falsy spellings', () => {
   for (const value of ['0', 'false', 'FALSE', 'no', 'off', ' Off ']) assert.equal(thinkingGuardEnabled(value), false, value)
   for (const value of ['', '1', 'true', 'yes', 'enabled']) assert.equal(thinkingGuardEnabled(value), true, value)

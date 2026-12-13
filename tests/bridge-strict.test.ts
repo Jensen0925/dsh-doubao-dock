@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { test, vi } from 'vitest'
-import { DoubaoClient, DoubaoError, type DoubaoClientOptions, type WorkStreamEvent } from '../src/doubao/client.js'
+import { DoubaoClient, DoubaoError, WorkRiskDiagnosticError, type DoubaoClientOptions, type WorkStreamEvent } from '../src/doubao/client.js'
 import type { BridgeTransport } from '../src/doubao/bridge.js'
 import { PATHS } from '../src/doubao/protocol.js'
 import { getAccountScheduler, resetAccountScheduler, resumeAccountScheduler } from '../src/doubao/request-scheduler.js'
@@ -95,6 +95,71 @@ test('manual quota refresh prepares the signing bridge before reading the allowa
   assert.equal(f.state.checked, 1)
   assert.deepEqual(f.state.requests.map(request => request.path), [PATHS.quota])
   assert.equal(f.state.direct, 0)
+})
+
+test.each(['cancel', 'timeout'] as const)('%s interrupts an unavailable transport check even if the probe ignores its signal', async reason => {
+  vi.useFakeTimers()
+  const f = fixture(), controller = new AbortController()
+  let probe: AbortSignal | undefined, finish!: (ready: boolean) => void
+  f.transport.available = async (_port, signal?: AbortSignal) => { probe = signal; return new Promise<boolean>(resolve => { finish = resolve }) }
+  const client = new DoubaoClient({ ...f.options, timeoutMs: 50 })
+  let settled = false
+  const run = client.getQuota({ signal: controller.signal }).catch(error => { settled = true; return error })
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    if (reason === 'cancel') controller.abort()
+    await vi.advanceTimersByTimeAsync(reason === 'cancel' ? 0 : 50)
+    assert.equal(probe?.aborted, true)
+    assert.equal(settled, true)
+    assert.equal(reason === 'cancel' ? (await run).name : (await run).code, reason === 'cancel' ? 'AbortError' : 'TIMEOUT')
+    assert.equal(f.state.checked, 0)
+  } finally { finish(true); await run; vi.useRealTimers() }
+})
+
+test('a local pause before bridge preparation reports the request shape without starting the transport', async () => {
+  const f = fixture(), accountId = randomUUID(), scheduler = getAccountScheduler(accountId)
+  const pause = new DoubaoError('本地暂停', 'RISK_CHALLENGE', 429, undefined, true)
+  scheduler.pause(pause)
+  try {
+    const client = new DoubaoClient({ ...f.options, accountId })
+    await assert.rejects(collect(client.streamWorkChat('中文', {
+      model, requestMode: 'chat', requestKind: 'harness', reasoningEffort: '3', clearContext: true,
+      conversation: { conversationId: 'offline' }, declaredTools: [{ type: 'function', function: { name: 'read_file' } }],
+    })), error => {
+      assert.ok(error instanceof WorkRiskDiagnosticError)
+      assert.equal(error.code, pause.code)
+      assert.equal(error.local, true)
+      assert.deepEqual(error.diagnostics, { kind: 'harness', requestMode: 'chat', promptBytes: 6, toolCount: 1,
+        effort: '3', continued: true, clearContext: true, riskSource: 'local-block' })
+      return true
+    })
+    assert.equal(scheduler.pauseReason, pause)
+    assert.equal(scheduler.retryAt, undefined)
+    assert.equal(f.state.ensured + f.state.checked + f.state.streamed + f.state.direct, 0)
+    assert.deepEqual(f.state.requests, [])
+  } finally { resetAccountScheduler(accountId) }
+})
+
+test.each(['before-start', 'prepare', 'availability', 'dispatch'] as const)('a cooldown at %s cannot resume an earlier generation after expiry', async stage => {
+  vi.useFakeTimers()
+  const f = fixture(), accountId = randomUUID(), scheduler = getAccountScheduler(accountId)
+  const block = () => { scheduler.backoff(); vi.advanceTimersByTime(10_000) }
+  if (stage === 'before-start') scheduler.backoff()
+  if (stage === 'prepare') f.transport.ensure = async () => { block(); return true }
+  if (stage === 'availability') f.transport.available = async () => { block(); return true }
+  f.transport.stream = async function* (_url, _body, _port, _signal, _response, _userId, onDispatch) {
+    if (stage === 'dispatch') block()
+    onDispatch?.()
+    f.state.streamed++
+    yield answer
+  }
+  try {
+    const client = new DoubaoClient({ ...f.options, accountId })
+    await assert.rejects(client.testModel(model), { code: 'REQUEST_COOLDOWN', local: true })
+    if (stage === 'before-start') assert.equal(f.state.ensured, 0)
+    assert.equal(f.state.streamed, 0)
+    assert.equal(scheduler.pauseReason, undefined)
+  } finally { resetAccountScheduler(accountId); vi.useRealTimers() }
 })
 
 test.each(operations.flatMap(operation => (['unavailable', 'other-account', 'invalid-identity'] as const).map(failure => ({ operation, failure }))))(

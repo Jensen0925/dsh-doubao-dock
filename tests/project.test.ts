@@ -71,6 +71,57 @@ const listResponse = (projects: unknown[], pagination: Record<string, unknown> =
   status_code: 0, downlink_body: { list_projects_downlink_body: { projects, ...pagination } },
 })
 
+test.each([0, 123, Number.MAX_SAFE_INTEGER, '9007199254740993'])('preserves the exact project id %j across list, lookup and creation', async project_id => {
+  const project = { project_id, name: ' Alpha ', status: '1', conversation_count: '3' }
+  const commands: number[] = []
+  const client = new DoubaoClient({
+    session, bridge: false, desktopIdentity: false,
+    requestForTests: async (_input, init) => {
+      commands.push(JSON.parse(String(init?.body)).cmd)
+      return listResponse([{ status: '0' }, project])
+    },
+  })
+  assert.deepEqual(await client.resolveProjectByName('Alpha', new AbortController().signal),
+    { projectId: String(project_id), name: 'Alpha', conversationCount: 3 })
+  assert.deepEqual(commands, [4605])
+  assert.equal(parseCreatedProject({ downlink_body: { create_project_downlink_body: { project } } }).projectId, String(project_id))
+})
+
+test.each([
+  null, {}, { project_id: 'p1' }, { project_id: 'p1', name: '  ' }, { project_id: 'p1', name: 42 },
+  { project_id: 'p1', name: 'Al\u0000pha' }, { project_id: 'p1', name: 'Alpha', status: 'unknown' },
+  { project_id: Number.MAX_SAFE_INTEGER + 1, name: 'Alpha' }, { project_id: ' ', name: 'Alpha' },
+  { project_id: -1, name: 'Alpha' }, { project_id: 1.5, name: 'Alpha' },
+])('an incomplete active row on a later page never causes project creation: %j', async bad => {
+  const commands: number[] = []
+  const client = new DoubaoClient({
+    session, bridge: false, desktopIdentity: false,
+    requestForTests: async (_input, init) => {
+      commands.push(JSON.parse(String(init?.body)).cmd)
+      return commands.length === 1
+        ? listResponse([{ project_id: 'other', name: 'Other' }], { has_more: true, next_cursor: 'second' })
+        : listResponse([bad])
+    },
+  })
+  await assert.rejects(client.resolveProjectByName('Alpha', new AbortController().signal), { code: 'PROJECT_INVALID_RESPONSE' })
+  assert.deepEqual(commands, [4605, 4605])
+})
+
+test('a tombstone needs no other metadata and does not block creating a replacement', async () => {
+  const commands: number[] = []
+  const client = new DoubaoClient({
+    session, bridge: false, desktopIdentity: false,
+    requestForTests: async (_input, init) => {
+      const { cmd } = JSON.parse(String(init?.body))
+      commands.push(cmd)
+      return cmd === 4605 ? listResponse([{ status: 0 }, { status: '0', name: 'Alpha' }])
+        : Response.json({ status_code: 0, downlink_body: { create_project_downlink_body: { project: { project_id: 8, name: 'Alpha' } } } })
+    },
+  })
+  assert.equal((await client.resolveProjectByName('Alpha', new AbortController().signal)).projectId, '8')
+  assert.deepEqual(commands, [4605, 4600])
+})
+
 test('searches later project pages before deciding whether to create', async () => {
   const commands: number[] = []
   const cursors: unknown[] = []

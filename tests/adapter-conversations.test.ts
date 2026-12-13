@@ -236,3 +236,23 @@ test('overlapping requests for one bound Host session fail without dispatching a
   await collect(adapter.stream(base))
   assert.equal(calls.length, 2)
 })
+
+test.each(['stop', 'aborted'] as const)('a consumer can stop reading at %s without retaining the account or conversation', async kind => {
+  const controller = new AbortController()
+  const { adapter, calls } = setup(async function* (_options, index) {
+    if (!index && kind === 'aborted') controller.abort()
+    yield { text: 'answer' }
+    yield { done: true }
+  })
+  const stream = adapter.stream({ ...base, signal: controller.signal })
+  try {
+    for (;;) {
+      const { value } = await stream.next()
+      assert.ok(value)
+      if (value.type === 'finish') { assert.equal(value.reason.kind, kind); break }
+    }
+    const next = await collect(adapter.stream(base))
+    assert.deepEqual(next.at(-1), { type: 'finish', reason: { kind: 'stop' } })
+    assert.equal(calls.length, 2)
+  } finally { await stream.return(undefined) }
+})

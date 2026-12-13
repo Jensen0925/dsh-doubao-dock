@@ -282,3 +282,99 @@ test.each(continuationFenceCases.flatMap(item => [false, true].map(fragmented =>
   assert.equal(textOf(rows), prefix + '![生成图片](https://fixture.invalid/image.png)\n\n' + visible)
   assert.deepEqual(rows.at(-1), { type: 'finish', reason: { kind: calls.length ? 'tool-calls' : 'stop' } })
 })
+
+test.each(['two identical fences', 'two identical native calls', 'both channels'] as const)('%s cannot start a billable image request', async source => {
+  let sent = 0
+  const f = fixture(async function* () {
+    sent++
+    const call = { id: 'a', name: NATIVE_IMAGE_TOOL, arguments: JSON.stringify({ prompt: '春日动漫肖像' }) }
+    if (source === 'two identical fences') yield { text: fence() + '\n' + fence() }
+    else if (source === 'both channels') yield { text: fence(), toolCalls: [call], handoff: true }
+    else yield { toolCalls: [call, { ...call, id: 'b' }], handoff: true }
+    yield { done: true }
+  })
+  const rows = await collect(f.adapter.stream(request))
+  assert.equal(sent, 1)
+  assert.equal(failureOf(rows), 'INVALID_TOOL_CALL')
+  assert.deepEqual(toolNames(rows), [])
+})
+
+test('repairing a file tool cannot turn into a paid image generation', async () => {
+  const calls: WorkChatOptions[] = []
+  const f = fixture(async function* (_prompt, options) {
+    calls.push(options)
+    yield { text: calls.length === 1 ? fence('read_file', {}) : fence() }
+    yield { done: true }
+  })
+  const rows = await collect(f.adapter.stream(request))
+  assert.equal(calls.length, 2)
+  assert.deepEqual(calls[1].declaredTools?.map(tool => tool.function?.name), ['read_file'])
+  assert.equal(failureOf(rows), 'INVALID_TOOL_CALL')
+})
+
+test('the image-only entry preserves an upstream explanation but fails if no image arrived', async () => {
+  const f = fixture(async function* () { yield { text: '请稍后重试。' }; yield { done: true } })
+  const rows = await collect(f.adapter.stream({ ...request, model: imageModel.id }))
+  assert.equal(textOf(rows), '请稍后重试。')
+  assert.equal(failureOf(rows), 'EMPTY_IMAGE_RESPONSE')
+})
+
+test.each([true, false])('post-image requests carry only the attachments in the replayed prompt (cursor: %s)', async cursor => {
+  const requests: Array<{ prompt: string; options: WorkChatOptions }> = []
+  const f = fixture(async function* (prompt, options) {
+    requests.push({ prompt, options })
+    if (requests.length === 1) {
+      if (cursor) yield { conversation: { conversationId: 'text-cloud' } }
+      yield { text: fence() }
+    } else if (options.skill) yield { images: [{ url: 'https://fixture.invalid/generated.png' }] }
+    else yield { text: '已生成。' }
+    yield { done: true }
+  }, [{ ...model, images: true }, imageModel], {
+    attachments: () => ({ readImageRequest: async () => ({ data: new Uint8Array([1]), mediaType: 'image/png' }) }),
+  })
+  const rows = await collect(f.adapter.stream({ ...request, messages: [
+    { role: 'user', content: [{ type: 'image', attachment: { id: 'old', bytes: 1 } }] },
+    { role: 'assistant', content: '一片树叶。' }, ...request.messages!,
+  ] }))
+  assert.equal(failureOf(rows), undefined)
+  assert.equal(requests.length, 3)
+  assert.equal(requests[0].options.images?.length, 1)
+  assert.equal(requests[1].options.images, undefined)
+  assert.equal(requests[2].prompt.includes('[图片附件 image-1]'), !cursor)
+  assert.equal(requests[2].options.images?.length, cursor ? undefined : 1)
+})
+
+test.each([fence(NATIVE_IMAGE_TOOL, null), fence(NATIVE_IMAGE_TOOL, {}) + '\n' + fence('read_file', {})])('invalid image arguments never trigger tool repair (%#)', async body => {
+  let requests = 0
+  const f = fixture(async function* () {
+    yield { text: ++requests === 1 ? body : fence('read_file', { path: 'README.md' }) }
+    yield { done: true }
+  })
+  const rows = await collect(f.adapter.stream(request))
+  assert.equal(requests, 1)
+  assert.equal(failureOf(rows), 'INVALID_TOOL_CALL')
+  assert.deepEqual(toolNames(rows), [])
+})
+
+test.each(['cancel', 'remove'] as const)('%s during private image project lookup prevents image dispatch', async phase => {
+  const controller = new AbortController()
+  let lookups = 0, calls = 0, current = true
+  const { adapter } = fixture(async function* () {
+    calls++
+    yield { text: fence() }
+    yield { done: true }
+  }, [model, imageModel], {
+    isAccountCurrent: () => current,
+    resolveProject: async () => {
+      if (++lookups === 2) {
+        if (phase === 'cancel') controller.abort()
+        else current = false
+      }
+      return { projectId: '123' }
+    },
+  })
+  const rows = await collect(adapter.stream({ ...request, signal: controller.signal }))
+  assert.equal(lookups, 2)
+  assert.equal(calls, 1)
+  assert.equal(failureOf(rows), phase === 'cancel' ? 'ABORTED' : 'ACCOUNT_CHANGED')
+})

@@ -11,6 +11,69 @@ const session = { cookie: 'sessionid=private-scheduler-fixture', userAgent: 'Off
 const identity = () => Response.json({ code: 0, data: { user_id_str: 'fixture-user', name: 'Fixture' } })
 const model: ModelConfig = { id: 'work', modelItemKey: 'work', name: 'Offline', mode: 'work', source: 'manual', enabled: true, contextWindow: 128000, maxTokens: 8192, images: false, reasoning: false, tools: false, thinking: 'disabled' }
 
+test.each(['timeoutMs', 'bridgePrepareTimeoutMs'] as const)('%s cannot overflow a Node timer and turn into a one-millisecond timeout', key => {
+  assert.doesNotThrow(() => new DoubaoClient({ session, [key]: 2_147_483_647 }))
+  assert.throws(() => new DoubaoClient({ session, [key]: 2_147_483_648 }), { code: 'INVALID_CONFIG' })
+})
+
+test.each(['cancel', 'timeout'] as const)('a %s while suspended between frames discards the rest of the same SSE chunk', async reason => {
+  vi.useFakeTimers()
+  const controller = new AbortController()
+  const chunk = (value: string) => `event: STREAM_CHUNK\ndata: {"text":"${value}"}\n\n`
+  const client = new DoubaoClient({ session, timeoutMs: 50, requestForTests: async () =>
+    new Response(chunk('first') + chunk('second') + 'event: SSE_REPLY_END\ndata: {"end_type":3}\n\n') })
+  const stream = client.streamWorkChat('offline', { model, requestMode: 'chat', signal: controller.signal })
+  try {
+    assert.equal((await stream.next()).value?.text, 'first')
+    if (reason === 'timeout') await vi.advanceTimersByTimeAsync(50)
+    else controller.abort()
+    await assert.rejects(stream.next(), reason === 'timeout' ? { code: 'TIMEOUT', phase: 'response' } : { name: 'AbortError' })
+  } finally { await stream.return(undefined); vi.useRealTimers() }
+})
+
+test.each(['cancel', 'timeout'] as const)('a %s during a read-only request cannot succeed with a late response', async reason => {
+  vi.useFakeTimers()
+  try {
+    const controller = new AbortController()
+    let finish!: (response: Response) => void
+    const client = new DoubaoClient({ session, timeoutMs: 50, requestForTests: async () => new Promise<Response>(resolve => { finish = resolve }) })
+    const pending = assert.rejects(client.getIdentity(controller.signal), reason === 'timeout' ? { code: 'TIMEOUT' } : { name: 'AbortError' })
+    if (reason === 'cancel') controller.abort()
+    await vi.advanceTimersByTimeAsync(50)
+    finish(identity())
+    await pending
+  } finally { vi.useRealTimers() }
+})
+
+test('a cancellation between token admission and request dispatch skips the transport', async () => {
+  const accountId = randomUUID(), controller = new AbortController()
+  let requests = 0
+  try {
+    const client = new DoubaoClient({ session, accountId, requestForTests: async () => { requests++; return identity() } })
+    const pending = assert.rejects(client.getIdentity(controller.signal), { name: 'AbortError' })
+    await Promise.resolve()
+    controller.abort()
+    await pending
+    assert.equal(requests, 0)
+  } finally { resetAccountScheduler(accountId) }
+})
+
+test('a cooldown invalidates HTTP work awaiting the admitted token even after the cooldown expires', async () => {
+  vi.useFakeTimers()
+  const accountId = randomUUID()
+  let requests = 0
+  try {
+    const client = new DoubaoClient({ session, accountId, requestForTests: async () => { requests++; return identity() } })
+    const pending = assert.rejects(client.getIdentity(), { code: 'REQUEST_COOLDOWN', retryAfterMs: 0 })
+    getAccountScheduler(accountId).backoff()
+    vi.advanceTimersByTime(10_000)
+    await pending
+    assert.equal(requests, 0)
+    await client.getIdentity()
+    assert.equal(requests, 1)
+  } finally { resetAccountScheduler(accountId); vi.useRealTimers() }
+})
+
 test('clients created for one account share a capacity-one HTTP token bucket', async () => {
   vi.useFakeTimers()
   const accountId = randomUUID(), times: number[] = [], start = Date.now()
@@ -66,6 +129,72 @@ test('429 headers freeze queued requests before an error body finishes', async (
     await failed
     assert.equal(requests, 1)
     assert.equal(cancelled, true)
+  } finally { resetAccountScheduler(accountId); vi.useRealTimers() }
+})
+
+test.each(['cancel', 'timeout'] as const)('%s interrupts a stalled HTTP error body while keeping the header cooldown', async reason => {
+  vi.useFakeTimers()
+  const accountId = randomUUID(), controller = new AbortController()
+  let cancelled = false
+  const client = new DoubaoClient({ session, accountId, timeoutMs: 100, requestForTests: async () => new Response(
+    new ReadableStream<Uint8Array>({ cancel() { cancelled = true } }), { status: 429, headers: { 'content-type': 'application/json' } },
+  ) })
+  const pending = assert.rejects(client.getIdentity(controller.signal), reason === 'timeout' ? { code: 'TIMEOUT' } : { name: 'AbortError' })
+  try {
+    await vi.advanceTimersByTimeAsync(0)
+    if (reason === 'cancel') controller.abort()
+    await vi.advanceTimersByTimeAsync(reason === 'timeout' ? 100 : 0)
+    assert.equal(cancelled, true)
+    await pending
+    assert.throws(() => getAccountScheduler(accountId).assertAvailable(), { retryAfterMs: reason === 'timeout' ? 9900 : 10_000 })
+  } finally {
+    await vi.advanceTimersByTimeAsync(2000)
+    await pending
+    resetAccountScheduler(accountId)
+    vi.useRealTimers()
+  }
+})
+
+test('a temporary local refusal expires after the same elapsed time as the shared cooldown when the clock moves backwards', async () => {
+  vi.useFakeTimers()
+  const accountId = randomUUID()
+  let requests = 0
+  try {
+    const client = new DoubaoClient({ session, accountId, requestForTests: async () =>
+      ++requests === 1 ? Response.json({ code: 710022004 }) : identity() })
+    await assert.rejects(client.getIdentity(), { code: 'REQUEST_RESTRICTED', retryAfterMs: 10_000 })
+    vi.setSystemTime(Date.now() - 3_600_000)
+    await vi.advanceTimersByTimeAsync(9999)
+    await assert.rejects(client.getIdentity(), { code: 'REQUEST_RESTRICTED', local: true })
+    assert.equal(requests, 1)
+    await vi.advanceTimersByTimeAsync(1)
+    await client.getIdentity()
+    assert.equal(requests, 2)
+  } finally { resetAccountScheduler(accountId); vi.useRealTimers() }
+})
+
+test('reading a slow 429 body does not restart a temporary refusal countdown', async () => {
+  vi.useFakeTimers()
+  const accountId = randomUUID()
+  let requests = 0
+  try {
+    const client = new DoubaoClient({ session, accountId, requestForTests: async () => {
+      if (++requests > 1) return identity()
+      const stream = new ReadableStream<Uint8Array>({ start(controller) {
+        setTimeout(() => {
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({ code: 710022004 })))
+          controller.close()
+        }, 1500)
+      } })
+      return new Response(stream, { status: 429, headers: { 'content-type': 'application/json' } })
+    } })
+    await Promise.all([
+      assert.rejects(client.getIdentity(), { code: 'REQUEST_RESTRICTED', retryAfterMs: 8500 }),
+      vi.advanceTimersByTimeAsync(1500),
+    ])
+    await vi.advanceTimersByTimeAsync(8500)
+    await client.getIdentity()
+    assert.equal(requests, 2)
   } finally { resetAccountScheduler(accountId); vi.useRealTimers() }
 })
 

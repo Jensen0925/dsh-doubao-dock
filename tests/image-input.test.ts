@@ -135,6 +135,51 @@ const uploadStage = (url: URL): string => url.searchParams.get('Action') ?? url.
 const uploadResponse = (stage: string): Response => Response.json(stage === '/alice/resource/prepare_upload' ? prepared
   : stage === 'ApplyImageUpload' ? applied() : stage === 'CommitImageUpload' ? committed : { code: 2000 })
 
+async function uploadWithReceipt(result: Record<string, unknown>, input = image) {
+  const [uploaded] = await uploadWorkImages([input], {
+    prepare: async () => prepared,
+    fetch: async input => {
+      const stage = uploadStage(new URL(String(input)))
+      return stage === 'CommitImageUpload' ? Response.json({ Result: result }) : uploadResponse(stage)
+    },
+    signal: new AbortController().signal, assertCurrent() {},
+  })
+  return uploaded
+}
+
+test('a malformed or failed commit status cannot be treated as an absent status even with a plugin URI', async () => {
+  for (const UriStatus of [false, null, [], {}, '', 'failed', '2000.00000000000001', -1, 0, 2000.1, 4000]) {
+    await assert.rejects(uploadWithReceipt({ ...committed.Result, Results: [{ UriStatus }] }), ImageInputError, JSON.stringify(UriStatus))
+  }
+})
+
+test('commit accepts the numeric or string success code, optional status, and plugin-only results', async () => {
+  for (const result of [
+    { Results: [{ Uri: 'image', UriStatus: 2000 }] },
+    { Results: [{ ImageUri: 'image', UriStatus: '2000' }] },
+    { Results: [{ Uri: 'image' }] },
+    { PluginResult: [{ ImageUri: 'image' }] },
+    { PluginResult: [{ ImageUri: '  ' }], Results: [{ Uri: 'image' }] },
+  ]) assert.equal((await uploadWithReceipt(result)).key, 'image')
+  await assert.rejects(uploadWithReceipt({ Results: [{ Uri: ' ', UriStatus: 2000 }] }), ImageInputError)
+})
+
+test('commit dimensions must be positive safe integers with independent input fallbacks', async () => {
+  for (const ImageWidth of [null, 'bad', false, 0, '0', -2, 1.5, '1.5', Number.MAX_SAFE_INTEGER + 1, 1e300]) {
+    const result = { PluginResult: [{ ImageUri: 'image', ImageWidth, ImageHeight: '640' }] }
+    const uploaded = await uploadWithReceipt(result)
+    assert.equal(uploaded.width, image.width, JSON.stringify(ImageWidth))
+    assert.equal(uploaded.height, 640)
+    const missing = await uploadWithReceipt(result, { ...image, width: 0 })
+    assert.equal(Object.hasOwn(missing, 'width'), false)
+  }
+  for (const height of [0, -1, 1.5, Number.MAX_VALUE, Infinity, NaN]) {
+    const uploaded = await uploadWithReceipt({ PluginResult: [{ ImageUri: 'image', ImageWidth: 320 }] }, { ...image, height })
+    assert.equal(uploaded.width, 320)
+    assert.equal(Object.hasOwn(uploaded, 'height'), false)
+  }
+})
+
 test('all image upload stages share the account HTTP bucket with other clients without sending cookies', async () => {
   vi.useFakeTimers()
   const accountId = randomUUID(), start = Date.now(), starts: Array<{ stage: string; at: number }> = []

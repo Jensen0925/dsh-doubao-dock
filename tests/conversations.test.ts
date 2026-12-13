@@ -261,3 +261,12 @@ test('a failed atomic forget retains the in-memory binding and capacity accounti
   assert.equal(restored.get('session-one', account), undefined)
   assert.equal(restored.get('session-two', account)?.conversationId, 'new-thread')
 })
+
+test('a sparse prefix cannot write unreadable null hash entries to disk', t => {
+  const store = new FileConversationStore(scratch(t))
+  store.set('session-one', account, value)
+  const messageHashes = new Array<string>(2)
+  messageHashes[1] = 'd'.repeat(64)
+  assert.throws(() => store.set('session-one', account, { ...value, context: { ...context, messageHashes } }), /参数无效/)
+  assert.deepEqual(new FileConversationStore(store.directory).get('session-one', account), value)
+})

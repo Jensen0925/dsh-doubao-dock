@@ -34,6 +34,30 @@ test('creation and rich media frames share image identity and upgrade previews w
   assert.equal(images[0].taskId, 'generated-task')
 })
 
+test('a rounded task number or blank key cannot coalesce unrelated generated images', () => {
+  const images = collectImages(['one', 'two'].map(name => richMediaImage({
+    id: Number.MAX_SAFE_INTEGER + 1, image: { key: '  ', image_ori: { url: 'https://fixture.invalid/' + name } },
+  })))
+  assert.deepEqual(images, [
+    { url: 'https://fixture.invalid/one', variant: 'image_ori' },
+    { url: 'https://fixture.invalid/two', variant: 'image_ori' },
+  ])
+})
+
+test('image dimensions belong to the selected URL and survive partial updates of that URL', () => {
+  const images: DoubaoImage[] = []
+  const preview = richMediaImage(generatedCreation('https://fixture.invalid/preview.png', 'image_preview'))
+  const original = (size: object) => richMediaImage({ id: 'generated-task', image: {
+    image_ori_raw: { url: 'https://fixture.invalid/original.png', ...size },
+  } })
+  for (const frame of [preview, original({ width: 0, height: -1 }), preview]) collectImages(frame, images)
+  assert.deepEqual(images, [{ url: 'https://fixture.invalid/original.png', taskId: 'generated-task', key: 'generated-key', variant: 'image_ori_raw' }])
+  collectImages(original({ width: 2048 }), images)
+  collectImages(original({ height: 1536 }), images)
+  assert.equal(images[0].width, 2048)
+  assert.equal(images[0].height, 1536)
+})
+
 test.each([false, true])('a later image frame coalesces separate task and key aliases without losing the best URL (reverse: %s)', reverse => {
   const images: DoubaoImage[] = []
   const partials = [
@@ -238,6 +262,81 @@ test('late thinking finish titles never hijack id-less answer deltas', () => {
   assert.equal(collectText({ text: '最终答案' }, state).text, '最终答案')
 })
 
+test('finishing an active thinking block releases anonymous deltas while retaining explicit reasoning IDs', () => {
+  const state = blockState()
+  const thinking = { block_type: 10040, block_id: 'thinking' }
+  collectText(thinking, state)
+  assert.equal(collectText({ id: '', text: '公开摘要' }, state).reasoning, '公开摘要')
+  collectText({ ...thinking, is_finish: true }, state)
+  assert.equal(collectText({ id: 'thinking', text: '补充摘要' }, state).reasoning, '补充摘要')
+  assert.deepEqual(collectText({ text: '最终答案' }, state), { text: '最终答案', reasoning: '' })
+})
+
+test('a late finish of another thinking block leaves the current one active', () => {
+  const state = blockState()
+  collectText({ block_type: 10040, block_id: 'a' }, state)
+  collectText({ block_type: 10040, block_id: 'b' }, state)
+  collectText({ block_type: 10040, block_id: 'a', is_finish: true }, state)
+  assert.equal(collectText({ text: '继续思考' }, state).reasoning, '继续思考')
+  collectText({ block_type: 10040, block_id: 'b', is_finish: true }, state)
+  assert.equal(collectText({ text: '答案' }, state).text, '答案')
+})
+
+test('a new reasoning block can start after the previous one closed', () => {
+  const state = blockState()
+  for (const id of ['a', 'b']) {
+    const block = { block_type: 10040, block_id: id }
+    collectText(block, state)
+    assert.equal(collectText({ text: '摘要' }, state).reasoning, '摘要')
+    collectText({ ...block, is_finish: true }, state)
+  }
+})
+
+test('nested reasoning in a finished parent and late child patches never reopen the anonymous reasoning channel', () => {
+  const state = blockState()
+  const parent = { block_type: 10040, block_id: 'parent' }
+  const child = { block_type: 10000, block_id: 'child', parent_id: 'parent', content: { text_block: { text: '摘要' } } }
+  collectText(parent, state)
+  assert.equal(collectText({ ...parent, is_finish: true, content: { content_block: [child] } }, state).reasoning, '摘要')
+  assert.equal(collectText({ text: '答' }, state).text, '答')
+  assert.equal(collectText({ ...child, block_id: 'grandchild', parent_id: 'child' }, state).reasoning, '摘要')
+  assert.equal(collectText({ text: '案' }, state).text, '案')
+})
+
+test.each([
+  { id: 'answer', text: '答' },
+  { block_type: 10000, block_id: 'answer', content: { text_block: { text: '答' } } },
+])('late patches of a superseded thinking block cannot divert anonymous answer deltas after %j', answer => {
+  const state = blockState()
+  const parent = { block_type: 10040, block_id: 'parent', is_finish: false }
+  const child = { block_type: 10000, block_id: 'child', parent_id: 'parent', content: { text_block: { text: '摘要' } } }
+  collectText([parent, child], state)
+  collectText(answer, state)
+  assert.deepEqual(collectText({ text: '案' }, state), { text: '案', reasoning: '' })
+  for (const patch of [child, { ...parent, content: child.content }, { ...child, block_id: 'nested', parent_id: 'child' }]) {
+    assert.deepEqual(collectText(patch, state), { text: '', reasoning: '摘要' })
+    assert.deepEqual(collectText({ text: '案' }, state), { text: '案', reasoning: '' })
+  }
+  collectText({ ...parent, block_id: 'next' }, state)
+  assert.equal(collectText({ text: '下一步' }, state).reasoning, '下一步')
+})
+
+test('a late child cannot replace the current thinking root before it ends', () => {
+  const state = blockState()
+  const parent = { block_type: 10040, block_id: 'first' }
+  const next = { ...parent, block_id: 'second' }
+  const late = { block_type: 10000, block_id: 'child', parent_id: 'first', content: { text_block: { text: '补充' } } }
+  collectText([parent, next, late, { ...next, is_finish: true }], state)
+  assert.equal(collectText({ text: '答案' }, state).text, '答案')
+})
+
+test('an explicit answer block supersedes its previous reasoning channel for later ID-only deltas', () => {
+  const state = blockState()
+  collectText({ block_type: 10040, block_id: 'shared' }, state)
+  collectText({ block_type: 10000, block_id: 'shared', content: { text_block: { text: '正文' } } }, state)
+  assert.deepEqual(collectText({ id: 'shared', text: '补充' }, state), { text: '补充', reasoning: '' })
+})
+
 test.each([['哈', '哈哈'], ['1', '10'], ['哈', '哈']])('ordinary text and summary deltas append %s + %s verbatim', (first, second) => {
   for (const field of ['text', 'summary'] as const) {
     const state = blockState()
@@ -280,6 +379,17 @@ test('thinking title on the parent block also suppresses a child summary echo', 
   collectText({ block_type: 10040, block_id: 'thinking', content: { thinking_block: { finish_title: '明确回复要求' } } }, state)
   const child = { block_type: 10000, block_id: 'child', parent_id: 'thinking', content: { text_block: { summary: '明确回复要求' } } }
   assert.equal(collectText(child, state).reasoning, '', 'child summary must use the parent thinking title')
+})
+
+test('title echoes use a consistent trimmed identity across nested thinking blocks', () => {
+  const state = blockState()
+  const parent = { block_type: 10040, block_id: 'thinking', content: { thinking_block: { finish_title: '核对完成' } } }
+  const child = { block_type: 10000, block_id: 'child', parent_id: 'thinking' }
+  const summary = { text_block: { summary: ' 核对完成 ' } }
+  assert.equal(collectText([parent, child], state).reasoning, '核对完成\n\n')
+  assert.equal(collectText({ ...child, block_id: 'nested', parent_id: 'child', content: summary }, state).reasoning, '')
+  assert.equal(collectText({ ...parent, content: { thinking_block: { finish_title: ' 核对完成 ' } } }, state).reasoning, '')
+  assert.equal(collectText({ ...parent, content: { ...parent.content, ...summary } }, blockState()).reasoning, ' 核对完成 ')
 })
 
 test('a finish summary still echoing the title is suppressed after a different first summary', () => {

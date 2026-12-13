@@ -5,7 +5,7 @@ import { getAccountScheduler, RequestCooldownError, RequestSessionChangedError }
 export const ACCOUNT_GENERATION_QUEUE_LIMIT = 32
 
 function generationError(error: unknown): Error {
-  if (error instanceof RequestCooldownError) return new WorkCooldownError(error.retryAfterMs)
+  if (error instanceof RequestCooldownError) return new WorkCooldownError(error.remainingMs)
   if (error instanceof RequestSessionChangedError) return new DoubaoError('账号已移除或会话已更新，请重新发起请求。', 'ACCOUNT_CHANGED', 409, undefined, true)
   return error instanceof Error ? error : new Error('账号生成队列暂不可用。')
 }
@@ -44,6 +44,7 @@ class AccountGenerationQueue {
     }
     if (slot.waiting.length >= ACCOUNT_GENERATION_QUEUE_LIMIT) throw new DoubaoError('当前账号等待的生成请求过多，请稍后再试。', 'ACCOUNT_QUEUE_FULL', 429)
     const queued = slot, epoch = scheduler.epoch
+    let waiter: GenerationWaiter, blocked: Error | undefined
     return new Promise<() => void>((resolve, reject) => {
       const fail = (error: Error): void => {
         const index = queued.waiting.indexOf(waiter)
@@ -53,16 +54,23 @@ class AccountGenerationQueue {
         waiter.unsubscribe()
         reject(generationError(error))
       }
-      const waiter: GenerationWaiter = { signal, resolve, reject, unsubscribe: () => {},
+      waiter = { signal, resolve, reject, unsubscribe: () => {},
         abort: () => fail(new DOMException('请求已取消。', 'AbortError')) }
       queued.waiting.push(waiter)
       signal?.addEventListener('abort', waiter.abort, { once: true })
-      // Slow active cleanup must never carry old waiters past a cooldown expiry.
-      waiter.unsubscribe = scheduler.onBlocked(fail)
+      // Keep observing through the microtask between handing off a lease and
+      // accepting it. The cooldown can already have expired when we resume.
+      waiter.unsubscribe = scheduler.onBlocked(error => { blocked ??= error; fail(error) })
       if (!queued.waiting.includes(waiter)) waiter.unsubscribe()
       if (signal?.aborted) waiter.abort()
     }).then(release => {
-      try { scheduler.assertCurrent(epoch); signal?.throwIfAborted(); return release }
+      waiter.unsubscribe()
+      try {
+        scheduler.assertCurrent(epoch)
+        signal?.throwIfAborted()
+        if (blocked) throw blocked
+        return release
+      }
       catch (error) { release(); throw generationError(error) }
     })
   }
@@ -82,8 +90,11 @@ class AccountGenerationQueue {
           return
         }
         next.signal?.removeEventListener('abort', next.abort)
-        next.unsubscribe()
-        if (next.signal?.aborted) { next.reject(new DOMException('请求已取消。', 'AbortError')); continue }
+        if (next.signal?.aborted) {
+          next.unsubscribe()
+          next.reject(new DOMException('请求已取消。', 'AbortError'))
+          continue
+        }
         next.resolve(this.lease(accountId, slot))
         return
       }

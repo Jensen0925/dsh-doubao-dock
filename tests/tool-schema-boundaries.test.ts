@@ -2,12 +2,90 @@ import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { test } from 'vitest'
-import { parseToolCalls } from '../src/doubao/tools.js'
+import { nativeImageTool, NATIVE_IMAGE_TOOL } from '../src/doubao/image-routing.js'
+import { parseToolCalls, validateDeclaredToolCalls } from '../src/doubao/tools.js'
 
 const parse = (parameters: Record<string, unknown>, args: Record<string, unknown>) => parseToolCalls(
   '```doubao-tool\n' + JSON.stringify({ name: 'tool', arguments: args }) + '\n```',
   [{ type: 'function', function: { name: 'tool', parameters } }],
 )
+
+const openTool = [{ type: 'function', function: { name: 'tool', parameters: { type: 'object' } } }]
+const fence = (body: string) => '```doubao-tool\n' + body + '\n```'
+
+test.each(['null', '{"size":1e400}', '{"rows":[{"size":-1e400}]}'])('tool argument %s cannot be silently rewritten', raw => {
+  const text = parseToolCalls(fence('{"name":"tool","arguments":' + raw + '}'), openTool)
+  assert.deepEqual(text.calls, [])
+  assert.equal(text.rejectedCalls, true)
+  const native = validateDeclaredToolCalls([{ id: 'a', name: 'tool', arguments: raw }], openTool)
+  assert.deepEqual(native.calls, [])
+  assert.equal(native.rejected, true)
+})
+
+test('text calls accept JSON object strings and preserve nullable fields while native calls require object arguments', () => {
+  const parseArgs = (args: string) => parseToolCalls(fence(JSON.stringify({ name: 'tool', arguments: args })), openTool)
+  assert.equal(parseArgs('{"n":1e400}').rejectedCalls, true)
+  const raw = '{"value":null,"size":0}'
+  assert.equal(parseArgs(raw).calls[0].arguments, raw)
+  assert.equal(validateDeclaredToolCalls([{ id: 'a', name: 'tool', arguments: raw }], openTool).calls[0].arguments, raw)
+  assert.equal(validateDeclaredToolCalls([{ id: 'a', name: 'tool', arguments: JSON.stringify(raw) }], openTool).rejected, true)
+  assert.equal(parseToolCalls(fence('{"name":"tool"}'), openTool).calls[0].arguments, '{}')
+})
+
+test('text argument aliases and batches are not native call shapes', () => {
+  for (const item of [null, { id: 'a', tool: 'tool', arguments: '{}' }, { id: 'a', name: 'tool', params: '{}' },
+    JSON.stringify({ name: 'tool', arguments: {} }), [{ name: 'tool', arguments: '{}' }]]) {
+    const result = validateDeclaredToolCalls([item] as unknown as Parameters<typeof validateDeclaredToolCalls>[0], openTool)
+    assert.deepEqual(result.calls, [])
+    assert.deepEqual(result.rejectedReasons, ['malformed-call'])
+  }
+})
+
+test('duplicate calls ignore object key order while retaining the first representation and array order', () => {
+  const calls = [
+    { id: 'a', name: 'tool', arguments: '{"data":{"b":2,"a":1},"rows":[1,2]}' },
+    { id: 'b', name: 'tool', arguments: '{"rows":[1,2],"data":{"a":1,"b":2}}' },
+    { id: 'c', name: 'tool', arguments: '{"rows":[2,1],"data":{"a":1,"b":2}}' },
+  ]
+  const expected = [calls[0], calls[2]]
+  assert.deepEqual(validateDeclaredToolCalls(calls, openTool).calls, expected)
+  assert.deepEqual(parseToolCalls(fence(JSON.stringify(calls)), openTool, i => calls[i].id).calls, expected)
+})
+
+test.each(['null', '[]', '"bad json"', '{"size":1e400}'])('invalid arguments %s preserve declared names and distinguish unknown tools', raw => {
+  for (const { name, expected, reason } of [
+    { name: NATIVE_IMAGE_TOOL, expected: [NATIVE_IMAGE_TOOL], reason: undefined },
+    { name: 'other', expected: [], reason: 'unknown-tool' },
+  ]) {
+    const declared = [nativeImageTool()]
+    const body = '{"name":' + JSON.stringify(name) + ',"arguments":' + raw + '}'
+    for (const source of [body, '{"function":' + body + '}']) {
+      const result = parseToolCalls(fence(source), declared)
+      assert.deepEqual(result.calls, [])
+      assert.deepEqual(result.rejectedToolNames, expected)
+      if (reason) assert.deepEqual(result.rejectedReasons, [reason])
+    }
+    const native = validateDeclaredToolCalls([{ id: 'a', name, arguments: raw }], declared)
+    assert.deepEqual(native.calls, [])
+    assert.deepEqual(native.rejectedToolNames, expected)
+    if (reason) assert.deepEqual(native.rejectedReasons, [reason])
+  }
+})
+
+test('an unclosed fence never emits calls, but complete JSON still identifies the intended tools', () => {
+  const raw = JSON.stringify([{ name: NATIVE_IMAGE_TOOL, arguments: { prompt: '天空' } }, { name: 'other', arguments: [] }])
+  const result = parseToolCalls('```doubao-tool\n' + raw, [nativeImageTool()])
+  assert.deepEqual(result.calls, [])
+  assert.deepEqual(result.rejectedToolNames, [NATIVE_IMAGE_TOOL])
+  assert.deepEqual(result.rejectedReasons, ['unclosed-fence', 'unknown-tool'])
+})
+
+test('both channels preserve repeated native image calls for the image router to reject', () => {
+  const calls = ['a', 'b'].map(id => ({ id, name: NATIVE_IMAGE_TOOL, arguments: '{"prompt":"天空"}' }))
+  const declared = [nativeImageTool()]
+  assert.deepEqual(validateDeclaredToolCalls(calls, declared).calls, calls)
+  assert.deepEqual(parseToolCalls(fence(JSON.stringify(calls)), declared, i => calls[i].id).calls, calls)
+})
 
 test('tool schemas enforce boolean subschemas for properties, arrays and composition', () => {
   for (const [schema, args] of [

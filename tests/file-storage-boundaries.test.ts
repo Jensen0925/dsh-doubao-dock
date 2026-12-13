@@ -57,3 +57,16 @@ test('short filesystem reads preserve complete UTF-8 conversation bindings', t =
   assert.deepEqual(store.get('中文会话', account), { conversationId: 'thread-1' })
   assert.equal(readFileSync(file, 'utf8'), bytes)
 })
+
+test.for(['state', 'conversations'] as const)('%s rejects malformed UTF-8 instead of silently changing identifiers', (kind, t) => {
+  const directory = scratch(t)
+  const file = join(directory, kind === 'state' ? 'state.json' : 'conversation-bindings.json')
+  const state = kind === 'state' ? { ...new DockStore(directory).snapshot(), activities: [
+    { action: 'models.save', status: 'success', id: 'identifier', time: '2026-12-01T00:00:00Z' },
+  ] } : { version: 1, bindings: [{ accountId: 'account', sessionId: 'identifier', conversation: { conversationId: 'cloud' } }] }
+  const bytes = Buffer.from(JSON.stringify(state))
+  bytes[bytes.indexOf('identifier')] = 0xff
+  writeFileSync(file, bytes)
+  assert.throws(() => kind === 'state' ? new DockStore(directory) : new FileConversationStore(directory), /无法读取/)
+  assert.deepEqual(readFileSync(file), bytes)
+})

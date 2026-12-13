@@ -2,12 +2,14 @@ import type { IncomingMessage, ServerResponse } from 'node:http'
 import { DockService, HttpError, publicError, ROUTE_PREFIX } from './service.js'
 import { ACCOUNT_IMPORT_MAX_BYTES } from './validation.js'
 const MAX_BODY=128*1024
+// Saving a model draft sends the entire catalog, including reasoning ladders.
+const MAX_MODEL_BODY=2*1024*1024
 export async function readBody(req:IncomingMessage,maxBytes=MAX_BODY):Promise<unknown> {
-  if (!(req.headers['content-type'] || '').toLowerCase().startsWith('application/json')) throw new HttpError(415,'请使用 application/json。','CONTENT_TYPE')
+  if (req.headers['content-type']?.split(';',1)[0].trim().toLowerCase()!=='application/json') throw new HttpError(415,'请使用 application/json。','CONTENT_TYPE')
   let size=0
   const chunks:Buffer[]=[]
   for await (const chunk of req) {const bytes=Buffer.isBuffer(chunk)?chunk:Buffer.from(chunk);size+=bytes.length;if (size>maxBytes)throw new HttpError(413,'请求内容过大。','BODY_TOO_LARGE');chunks.push(bytes)}
-  try {return JSON.parse(Buffer.concat(chunks).toString('utf8') || '{}')} catch {throw new HttpError(400,'JSON 格式无效。','INVALID_JSON')}
+  try {return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(Buffer.concat(chunks,size)) || '{}')} catch {throw new HttpError(400,'JSON 格式无效。','INVALID_JSON')}
 }
 function isLoopbackHost(host: string | undefined): boolean {
   if (!host) return false
@@ -46,7 +48,8 @@ export function handleHttp(service:DockService, req:IncomingMessage, res:ServerR
       guardOrigin(req)
       signal.throwIfAborted()
       const path=new URL(req.url || '/', 'http://localhost').pathname.slice(ROUTE_PREFIX.length)
-      const result=await service.dispatch(req.method || 'GET',path,req.method==='POST'?await readBody(req,path==='/accounts/import-file'?ACCOUNT_IMPORT_MAX_BYTES:MAX_BODY):{},{signal})
+      const limit=path==='/accounts/import-file'?ACCOUNT_IMPORT_MAX_BYTES:path==='/models/save'?MAX_MODEL_BODY:MAX_BODY
+      const result=await service.dispatch(req.method || 'GET',path,req.method==='POST'?await readBody(req,limit):{},{signal})
       if(!res.destroyed){res.statusCode=200;res.end(JSON.stringify(result))}
     } catch(error) {if(!res.destroyed){const safe=publicError(error);res.statusCode=safe.status;res.end(JSON.stringify({ok:false,error:safe.error,code:safe.code}))}}
     finally{req.removeListener('aborted',aborted);res.removeListener?.('close',disconnected)}

@@ -171,7 +171,7 @@ test('native work model metadata uses name and menu-specific effort order', asyn
   const customBudgetAdapter = createDoubaoAdapter({ getAccount: () => account, getModels: () => [configured] })
   assert.deepEqual((await customBudgetAdapter.resolveModel('doubao', configured.id)).context, { contextWindow: 512_000 })
   assert.equal((adapter.providerRetryPolicy() as { maxRetries: number }).maxRetries, 0)
-  assert.deepEqual(adapter.imageRequestTarget('doubao', model.id, { width: 4, height: 5, bytes: 6 }), { width: 4, height: 5, maxBytes: 6 })
+  assert.deepEqual(adapter.imageRequestTarget('doubao', model.id, { width: 4, height: 5, bytes: 6 }), { width: 4, height: 5, maxBytes: 6, maxImageBytes: 6, imageTargetBytes: 6 })
 })
 
 test('native selector badges retain upstream text and highlight promotions without changing model routes', async () => {
@@ -562,7 +562,7 @@ test.each([
   assert.ok(last?.type === 'finish' && last.reason.failure?.code === code)
 })
 
-test.each(['buffered-text', 'reasoning', 'conversation', 'tool-calls', 'handoff', 'internal-progress'] as const)('any upstream progress (%s) prevents replay even if no Host text has appeared', async kind => {
+test.each(['buffered-text', 'reasoning', 'conversation', 'cursor', 'tool-calls', 'handoff', 'internal-progress'] as const)('any upstream progress (%s) prevents replay even if no Host text has appeared', async kind => {
   let switches = 0
   const adapter = createDoubaoAdapter({
     getAccount: () => account, getModels: () => [model],
@@ -570,6 +570,7 @@ test.each(['buffered-text', 'reasoning', 'conversation', 'tool-calls', 'handoff'
       if (kind === 'buffered-text') yield { text: '`' }
       if (kind === 'reasoning') yield { reasoning: 'thinking' }
       if (kind === 'conversation') yield { conversationId: 'accepted' }
+      if (kind === 'cursor') yield { conversation: { conversationId: 'accepted' } }
       if (kind === 'tool-calls') yield { toolCalls: [{ id: 'call', name: 'read_file', arguments: '{}' }] }
       if (kind === 'handoff') yield { handoff: true }
       if (kind === 'internal-progress') options.onProgress?.()

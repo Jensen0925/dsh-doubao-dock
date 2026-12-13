@@ -482,3 +482,58 @@ test.for(['login','import'] as const)('same-user %s clears only a pre-submit cre
  else store.importAccounts([{label:'Imported',session:renewed,identity:{userId:'pre-submit-user'}}])
  assert.equal(store.snapshot().checkins[id],undefined)
 })
+
+test('bulk mutations cannot save a model catalog that fails on the next startup', t => {
+ const store=new DockStore(scratch(t))
+ store.mutate(d=>{d.models=validateModels([model])})
+ const before=store.snapshot()
+ assert.throws(()=>store.mutate(d=>{d.models.push(d.models[0])}),/重复/)
+ assert.throws(()=>store.mutate(d=>{d.models[0].maxTokens=0}),/输出上限/)
+ assert.throws(()=>store.mutate(d=>{d.models.length=2}))
+ assert.deepEqual(store.snapshot(),before)
+ assert.deepEqual(new DockStore(store.directory).snapshot(),before)
+})
+
+test('bulk account edits reject duplicate ids and excess rows before publishing the draft', t => {
+ const store=new DockStore(scratch(t))
+ store.saveSession(session,{userId:'test-user'},'账号','manual')
+ const before=store.snapshot()
+ assert.throws(()=>store.mutate(d=>{d.accounts.push(d.accounts[0])}),/重复/)
+ assert.throws(()=>store.mutate(d=>{d.accounts=Array.from({length:51},(_,i)=>({...d.accounts[0],id:String(i)}))}),/50/)
+ assert.deepEqual(store.snapshot(),before)
+ assert.deepEqual(new DockStore(store.directory).snapshot(),before)
+})
+
+test('bad optional display fields in old data do not prevent other account fields loading', t => {
+ const dir=scratch(t),store=new DockStore(dir)
+ const {id}=store.saveSession(session,{userId:'profile'},'账号','manual')
+ const raw=JSON.parse(readFileSync(store.file,'utf8'))
+ raw.accounts[0].identity={userId:'profile',nickname:'bad\nname',avatarUrl:'https://example.org/valid'}
+ raw.checkins[id]={date:'2026-11-29',checkedAt:'2026-11-29T01:00:00.000Z',status:['success']}
+ writeFileSync(store.file,JSON.stringify(raw))
+ const restored=new DockStore(dir)
+ assert.deepEqual(restored.account(id)?.identity,{userId:'profile',avatarUrl:'https://example.org/valid'})
+ assert.equal(restored.snapshot().checkins[id],undefined)
+})
+
+test('invalid metadata cannot be published, even by bulk account edits', t => {
+ const store=new DockStore(scratch(t))
+ store.saveSession(session,{userId:'profile'},'账号','manual')
+ const before=store.snapshot()
+ assert.throws(()=>store.mutate(d=>{d.accounts[0].label='invalid\nlabel'}))
+ assert.throws(()=>store.mutate(d=>{d.accounts[0].source=['manual'] as never}))
+ assert.deepEqual(store.snapshot(),before)
+ assert.deepEqual(new DockStore(store.directory).snapshot(),before)
+})
+
+test('nested or asynchronous transactions must not publish a partial draft', t => {
+ const store=new DockStore(scratch(t))
+ const {id}=store.saveSession(session,{userId:'profile'},'账号','manual')
+ const before=store.snapshot()
+ assert.throws(()=>store.mutate(d=>{d.autoCheckin=true;store.rename(id,'嵌套更新')}),/嵌套/)
+ assert.throws(()=>store.mutate(async d=>{d.autoCheckin=true;await Promise.resolve();d.autoCheckin=false}),/同步/)
+ assert.deepEqual(store.snapshot(),before)
+ assert.deepEqual(new DockStore(store.directory).snapshot(),before)
+ store.rename(id,'更新成功')
+ assert.equal(new DockStore(store.directory).account(id)?.label,'更新成功')
+})

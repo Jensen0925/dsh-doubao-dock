@@ -15,7 +15,7 @@ export class ImageInputError extends Error {
 export function validateWorkImages(images: readonly WorkInputImage[]): void {
   if (images.length > MAX_INPUT_IMAGES) throw new ImageInputError(`单轮最多支持 ${MAX_INPUT_IMAGES} 张图片。`, 'INVALID_IMAGE', 400)
   for (const image of images) {
-    if (!EXTENSIONS[image.mediaType.toLowerCase()] || !(image.data instanceof Uint8Array) || !image.data.byteLength || image.data.byteLength > MAX_INPUT_IMAGE_BYTES) {
+    if (typeof image.mediaType !== 'string' || !Object.hasOwn(EXTENSIONS, image.mediaType.toLowerCase()) || !(image.data instanceof Uint8Array) || !image.data.byteLength || image.data.byteLength > MAX_INPUT_IMAGE_BYTES) {
       throw new ImageInputError('图片格式无效或超过 20 MiB；请使用 PNG、JPEG、WebP、GIF、BMP、AVIF 或 HEIC 图片。', 'INVALID_IMAGE', 400)
     }
   }
@@ -77,6 +77,11 @@ async function uploadJson(url: URL | string, init: RequestInit, options: ImageUp
   return payload
 }
 
+function imageDimension(value: unknown): number | undefined {
+  const dimension = number(value)
+  return dimension !== undefined && dimension > 0 && Number.isSafeInteger(dimension) ? dimension : undefined
+}
+
 /** Upload through the same prepare → ImageX apply → binary → commit flow as Doubao. */
 export async function uploadWorkImages(images: readonly WorkInputImage[], options: ImageUploadOptions): Promise<UploadedWorkImage[]> {
   validateWorkImages(images)
@@ -108,9 +113,13 @@ export async function uploadWorkImages(images: readonly WorkInputImage[], option
     const result = record(committed.Result)
     const entry = record(Array.isArray(result?.Results) ? result.Results[0] : undefined)
     const plugin = record(Array.isArray(result?.PluginResult) ? result.PluginResult[0] : undefined)
-    const uri = string(plugin?.ImageUri) ?? string(entry?.ImageUri) ?? string(entry?.Uri)
-    if (!uri || (number(entry?.UriStatus) !== undefined && number(entry?.UriStatus) !== 2000)) throw new ImageInputError('豆包未确认图片提交成功。')
-    const width = number(plugin?.ImageWidth) ?? image.width, height = number(plugin?.ImageHeight) ?? image.height
+    const uri = string(plugin?.ImageUri)?.trim() || string(entry?.ImageUri)?.trim() || string(entry?.Uri)?.trim()
+    // Some successful replies contain only PluginResult. An explicit
+    // unsuccessful or malformed status still overrides any returned URI.
+    const status = entry?.UriStatus
+    if (!uri || (status !== undefined && status !== 2000 && status !== '2000')) throw new ImageInputError('豆包未确认图片提交成功。')
+    const width = imageDimension(plugin?.ImageWidth) ?? imageDimension(image.width)
+    const height = imageDimension(plugin?.ImageHeight) ?? imageDimension(image.height)
     uploaded.push({ key: uri, name: filename, size: image.data.byteLength, ...(width ? { width } : {}), ...(height ? { height } : {}) })
   }
   return uploaded

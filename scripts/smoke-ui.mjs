@@ -689,6 +689,7 @@ try{
  assert.equal(savedThinkingModel.thinking,'enabled')
  assert.equal(savedThinkingModel.images,true)
  const firstModelView=await context.newPage(),secondModelView=await context.newPage()
+ let expectedRevision
  firstModelView.on('pageerror',error=>errors.push(error.message));secondModelView.on('pageerror',error=>errors.push(error.message))
  try{
   for(const view of [firstModelView,secondModelView]){await view.goto(url);await view.getByRole('tab',{name:/^模型/}).click();await view.getByRole('checkbox',{name:`启用 ${savedTarget.name}`,exact:true}).waitFor()}
@@ -717,6 +718,8 @@ try{
   const latest=await page.request.get(url+'/plugins/dsh-doubao-dock/state').then(response=>response.json())
   const restored=await page.request.post(url+'/plugins/dsh-doubao-dock/models/save',{data:{models:savedModels.models,expectedRevision:latest.modelRevision}})
   assert.equal(restored.status(),200,'the demo model configuration must be restored after the conflict scenario')
+  expectedRevision=(await restored.json()).modelRevision
+  assert.ok(Number.isSafeInteger(expectedRevision))
   await firstModelView.close();await secondModelView.close()
  }
  await page.reload();await page.getByRole('tab',{name:/^模型/}).click()
@@ -728,7 +731,7 @@ try{
  const singleConfirmationsBefore=confirmations.length
  const testRequest=page.waitForRequest(request=>request.url().endsWith('/models/test'))
  await page.getByRole('button',{name:'测试模型 — 豆包 2.1 Lite',exact:true}).click()
- assert.deepEqual((await testRequest).postDataJSON(),{id:savedTarget.id,accountId:savedModels.activeAccountId,accountSessionVersion:savedModels.accountVersions[savedModels.activeAccountId]})
+ assert.deepEqual((await testRequest).postDataJSON(),{id:savedTarget.id,accountId:savedModels.activeAccountId,accountSessionVersion:savedModels.accountVersions[savedModels.activeAccountId],expectedRevision})
  await page.getByRole('status',{name:'测试结果 — 豆包 2.1 Lite',exact:true}).filter({hasText:'测试通过'}).waitFor()
  assert.equal(confirmations.length,singleConfirmationsBefore,'single-model tests must begin without a confirmation dialog')
  checks.push('each saved model test starts directly without a dialog and targets its own id')
@@ -763,7 +766,7 @@ try{
  const disabledModel=savedModels.models.find(model=>!model.enabled)
  const disabledTestRequest=page.waitForRequest(request=>request.url().endsWith('/models/test'))
  await page.getByRole('button',{name:`测试模型 — ${disabledModel.name}`,exact:true}).click()
- assert.deepEqual((await disabledTestRequest).postDataJSON(),{id:disabledModel.id,accountId:savedModels.activeAccountId,accountSessionVersion:savedModels.accountVersions[savedModels.activeAccountId]})
+ assert.deepEqual((await disabledTestRequest).postDataJSON(),{id:disabledModel.id,accountId:savedModels.activeAccountId,accountSessionVersion:savedModels.accountVersions[savedModels.activeAccountId],expectedRevision})
  await page.getByRole('status',{name:`测试结果 — ${disabledModel.name}`,exact:true}).filter({hasText:'测试通过'}).waitFor()
  assert.equal((await page.request.get(url+'/plugins/dsh-doubao-dock/state').then(response=>response.json())).models.find(model=>model.id===disabledModel.id).enabled,false,'an individual test must not enable a model')
  await page.getByRole('button',{name:`测试模型 — ${enabledModels[0].name}`,exact:true}).click()

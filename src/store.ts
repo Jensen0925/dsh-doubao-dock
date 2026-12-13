@@ -11,6 +11,31 @@ export function configDirectory(env:NodeJS.ProcessEnv=process.env):string{return
 const ACTIVITY_LOG_MAX_BYTES=1024*1024
 const STATE_MAX_LOGICAL_BYTES=4_000_000
 const STATE_MAX_ENCODED_BYTES=6_000_000
+const MAX_REQUEST_RECORDS=1000
+const MAX_RECOVERY_ACCOUNTS=1000
+function readRequestBarriers(value:unknown):DockState['requestBarriers']{
+  const entries=Object.entries(object(value))
+  if(entries.length>MAX_REQUEST_RECORDS)throw new InputError('账号验证屏障已达到本机保存上限，请联系维护者整理')
+  const result:DockState['requestBarriers']={}
+  for(const [key,raw] of entries){
+    const row=object(raw)
+    const code=activityEnum(row.code,['RISK_CHALLENGE','REQUEST_RESTRICTED','GENERATION_UNCONFIRMED'] as const)
+    if(!/^[a-f0-9]{64}$/.test(key)||!code||typeof row.recordedAt!=='string'||!Number.isFinite(Date.parse(row.recordedAt)))throw new InputError('账号验证记录无效')
+    result[key]={code,recordedAt:row.recordedAt}
+  }
+  return result
+}
+function readRequestIntents(value:unknown):DockState['requestIntents']{
+  const entries=Object.entries(object(value))
+  if(entries.length>MAX_REQUEST_RECORDS)throw new InputError('生成派发记录已达到本机保存上限，请联系维护者整理')
+  const result:DockState['requestIntents']={}
+  for(const [key,raw] of entries){
+    const row=object(raw)
+    if(!/^[a-f0-9]{64}$/.test(key)||typeof row.operationId!=='string'||!/^[a-f0-9-]{36}$/.test(row.operationId)||typeof row.createdAt!=='string'||!Number.isFinite(Date.parse(row.createdAt)))throw new InputError('生成派发记录无效')
+    result[key]={operationId:row.operationId,createdAt:row.createdAt}
+  }
+  return result
+}
 interface RecoveryAccount extends Omit<Account,'session'>{backupFile?:string}
 export interface CredentialRecoverySummary {
   accountCount:number
@@ -27,6 +52,7 @@ export class RequestIntentPendingError extends Error {
 }
 export class DockStore {
   private data:DockState
+  private writing=false
   private recoveryAccounts:RecoveryAccount[]=[]
   private recoverySource?:string
   private readonly sealedSessions=new Map<string,{hash:string;sealed:string}>()
@@ -57,24 +83,8 @@ export class DockStore {
         }
         this.data={...empty(),accounts,models:validateModels(raw.models),activeAccountId:accounts.some(a=>a.id===raw.activeAccountId)?raw.activeAccountId as string:accounts[0]?.id??null}
         if(raw.modelRevision!==undefined){if(!Number.isSafeInteger(raw.modelRevision)||Number(raw.modelRevision)<0)throw Error();this.data.modelRevision=Number(raw.modelRevision)}
-        if(raw.requestBarriers!==undefined){
-          const barriers=object(raw.requestBarriers)
-          if(Object.keys(barriers).length>1000)throw Error()
-          for(const[key,value]of Object.entries(barriers)){
-            const row=object(value)
-            if(!/^[a-f0-9]{64}$/.test(key)||!['RISK_CHALLENGE','REQUEST_RESTRICTED','GENERATION_UNCONFIRMED'].includes(String(row.code))||typeof row.recordedAt!=='string'||!Number.isFinite(Date.parse(row.recordedAt)))throw Error()
-            this.data.requestBarriers[key]={code:row.code as RequestBarrier['code'],recordedAt:row.recordedAt}
-          }
-        }
-        if(raw.requestIntents!==undefined){
-          const intents=object(raw.requestIntents)
-          if(Object.keys(intents).length>1000)throw Error()
-          for(const[key,value]of Object.entries(intents)){
-            const row=object(value)
-            if(!/^[a-f0-9]{64}$/.test(key)||typeof row.operationId!=='string'||!/^[a-f0-9-]{36}$/.test(row.operationId)||typeof row.createdAt!=='string'||!Number.isFinite(Date.parse(row.createdAt)))throw Error()
-            this.data.requestIntents[key]={operationId:row.operationId,createdAt:row.createdAt}
-          }
-        }
+        if(raw.requestBarriers!==undefined)this.data.requestBarriers=readRequestBarriers(raw.requestBarriers)
+        if(raw.requestIntents!==undefined)this.data.requestIntents=readRequestIntents(raw.requestIntents)
         this.data.accountPoolIds=Array.isArray(raw.accountPoolIds)?[...new Set(raw.accountPoolIds.filter((id):id is string=>typeof id==='string'&&accounts.some(account=>account.id===id)))]:[]
         this.data.autoSwitch=raw.autoSwitch===true&&this.data.accountPoolIds.length>0
         this.data.autoCheckin=raw.autoCheckin===true
@@ -130,16 +140,43 @@ export class DockStore {
     return this.commit(update,[],!this.recoveryAccounts.length)
   }
   private commit<T>(update:(draft:DockState)=>T,recoveredAccountIds:readonly string[],createKey:boolean):T{
+    if(this.writing)throw new InputError('配置更新不能嵌套执行')
+    this.writing=true
+    try{return this.commitDraft(update,recoveredAccountIds,createKey)}
+    finally{this.writing=false}
+  }
+  private commitDraft<T>(update:(draft:DockState)=>T,recoveredAccountIds:readonly string[],createKey:boolean):T{
     const draft=this.snapshot(),result=update(draft)
+    if(typeof (result as {then?:unknown}|undefined)?.then==='function'){
+      // The caller gets a synchronous error. Observe later rejections as well.
+      void Promise.resolve(result).catch(()=>{})
+      throw new InputError('配置更新必须同步完成')
+    }
     // Callers may retain the draft, a return value or an object assigned into it.
     // Publish an isolated snapshot so later changes cannot bypass persistence.
     const committed=structuredClone(draft)
-    if(!isDeepStrictEqual(committed.models,this.data.models)){
+    if(committed.version!==2)throw new InputError('配置版本无效')
+    if(!Array.isArray(committed.accounts)||committed.accounts.length>50)throw new InputError('最多保存 50 个账号')
+    const ids=new Set<string>()
+    committed.accounts=Array.from(committed.accounts,account=>{
+      const metadata=readAccountMetadata(object(account))
+      if(ids.has(metadata.id))throw new InputError('账号 ID 不能重复')
+      ids.add(metadata.id)
+      return{...metadata,session:validateSession(account.session)}
+    })
+    const edited=!isDeepStrictEqual(committed.models,this.data.models)
+    if(edited)committed.models=validateModels(committed.models)
+    if(edited&&!isDeepStrictEqual(committed.models,this.data.models)){
       if(this.data.modelRevision>=Number.MAX_SAFE_INTEGER)throw new InputError('模型配置版本已达到上限，请备份配置并联系维护者')
       committed.modelRevision=this.data.modelRevision+1
     }else committed.modelRevision=this.data.modelRevision
-    this.preserveRecoverySource()
+    // Enforce the reader's limits on every write, including automatic recovery.
+    // Check before creating a backup so an over-capacity source stays pending.
+    committed.requestBarriers=readRequestBarriers(committed.requestBarriers)
+    committed.requestIntents=readRequestIntents(committed.requestIntents)
     const recovery=this.recoveryAccounts.filter(account=>!recoveredAccountIds.includes(account.id))
+    if(recovery.length>MAX_RECOVERY_ACCOUNTS)throw new InputError('待恢复账号超过本机保存上限，请先恢复已有账号')
+    this.preserveRecoverySource()
     if(logicalStateBytes(committed,recovery)>STATE_MAX_LOGICAL_BYTES)throw new InputError('本机账号配置超过 4 MB 上限，请减少账号或请求身份参数后重试')
     const serialized=this.serialize(committed,recovery,createKey)
     if(Buffer.byteLength(serialized,'utf8')>STATE_MAX_ENCODED_BYTES)throw new InputError('本机密封账号配置超过存储上限，请减少账号后重试')
@@ -154,20 +191,27 @@ export class DockStore {
     const key=requestBarrierKey(account),previous=this.data.requestBarriers[key]
     if(barrier&&barrier.code===previous?.code)return
     if(!barrier&&!previous&&!this.data.requestIntents[key])return
-    this.mutate(d=>{if(barrier){if(!d.requestBarriers[key]&&Object.keys(d.requestBarriers).length>=1000)throw new InputError('账号验证屏障已达到本机保存上限，请联系维护者整理');d.requestBarriers[key]={...barrier}}else{delete d.requestBarriers[key];delete d.requestIntents[key]}})
+    // Startup also restores an unfinished intent as GENERATION_UNCONFIRMED.
+    // At capacity the intent alone keeps that owner paused across restarts.
+    if(!previous&&barrier?.code==='GENERATION_UNCONFIRMED'&&this.data.requestIntents[key]&&Object.keys(this.data.requestBarriers).length>=MAX_REQUEST_RECORDS)return
+    this.mutate(d=>{if(barrier)d.requestBarriers[key]={...barrier};else{delete d.requestBarriers[key];delete d.requestIntents[key]}})
   }
   requestIntent(account:Pick<Account,'id'|'identity'>):GenerationIntent|undefined{const intent=this.data.requestIntents[requestBarrierKey(account)];return intent?{...intent}:undefined}
   beginRequestIntent(account:Pick<Account,'id'|'identity'>):string{
     const key=requestBarrierKey(account)
     if(this.data.requestIntents[key]||this.data.requestBarriers[key])throw new RequestIntentPendingError()
     const operationId=randomUUID()
-    this.mutate(d=>{if(Object.keys(d.requestIntents).length>=1000)throw new InputError('生成派发记录已达到本机保存上限，请联系维护者整理');d.requestIntents[key]={operationId,createdAt:new Date().toISOString()}})
+    this.mutate(d=>{d.requestIntents[key]={operationId,createdAt:new Date().toISOString()}})
     return operationId
   }
   settleRequestIntent(account:Pick<Account,'id'|'identity'>,operationId:string,outcome:'completed'|'rejected'|'cancelled'|'uncertain'):void{
     const key=requestBarrierKey(account)
     if(this.data.requestIntents[key]?.operationId!==operationId)return
-    this.mutate(d=>{if(outcome==='uncertain'){d.requestBarriers[key]??={code:'GENERATION_UNCONFIRMED',recordedAt:new Date().toISOString()}}else delete d.requestIntents[key]})
+    if(outcome==='uncertain'){
+      if(!this.data.requestBarriers[key])this.saveRequestBarrier(account,{code:'GENERATION_UNCONFIRMED',recordedAt:new Date().toISOString()})
+      return
+    }
+    this.mutate(d=>{delete d.requestIntents[key]})
   }
   saveSession(session:DoubaoSessionSecret,identity:SessionIdentity,label:string|undefined,source:Account['source']):{id:string;updated:boolean}{
     const secret=validateSession(session),safeIdentity=readIdentity(identity)
@@ -220,13 +264,13 @@ function clearUnsubmittedCredentialFailure(state:DockState,id:string):void{
 function sessionHash(session:DoubaoSessionSecret):string{return createHash('sha256').update(JSON.stringify(session)).digest('base64url')}
 function logicalStateBytes(state:DockState,recovery:RecoveryAccount[]):number{return Buffer.byteLength(JSON.stringify({...state,...(recovery.length?{credentialRecovery:{version:1,accounts:recovery}}:{})},null,2)+'\n','utf8')}
 function readAccountMetadata(a:Record<string,unknown>):Omit<Account,'session'>{
-  if(!['browser','manual','local'].includes(String(a.source)))throw Error()
+  if(typeof a.source!=='string'||!['browser','manual','local'].includes(a.source))throw new InputError('账号来源无效')
   return{id:text(a.id,'账号ID'),label:text(a.label,'账号名称',80),source:a.source as Account['source'],createdAt:text(a.createdAt,'创建时间'),identity:readIdentity(a.identity)}
 }
 function readRecoveryAccounts(value:unknown):RecoveryAccount[]{
   if(value===undefined)return[]
   const raw=object(value)
-  if(raw.version!==1||!Array.isArray(raw.accounts)||raw.accounts.length>1000)throw Error()
+  if(raw.version!==1||!Array.isArray(raw.accounts)||raw.accounts.length>MAX_RECOVERY_ACCOUNTS)throw Error()
   return raw.accounts.map(row=>{
     const account=object(row),backupFile=text(account.backupFile,'凭据恢复备份文件',100)
     if(!/^state\.credential-recovery-[a-f0-9-]+\.json$/.test(backupFile))throw Error()
@@ -329,7 +373,7 @@ function readCheckin(value:unknown):CheckinStatus|undefined{
   if(!value||typeof value!=='object'||Array.isArray(value))return undefined
   const row=value as Record<string,unknown>
   if(typeof row.date!=='string'||!/^\d{4}-\d{2}-\d{2}$/.test(row.date)||!Number.isFinite(Date.parse(row.date))||new Date(row.date).toISOString().slice(0,10)!==row.date)return undefined
-  if(typeof row.checkedAt!=='string'||!Number.isFinite(Date.parse(row.checkedAt))||!['success','already','unavailable','error'].includes(String(row.status)))return undefined
+  if(typeof row.checkedAt!=='string'||!Number.isFinite(Date.parse(row.checkedAt))||typeof row.status!=='string'||!['success','already','unavailable','error'].includes(row.status))return undefined
   return{date:row.date,checkedAt:new Date(row.checkedAt).toISOString(),status:row.status as CheckinStatus['status'],
     ...(typeof row.message==='string'&&row.message.length<=500?{message:row.message}:{}),
     ...(typeof row.reward==='number'&&Number.isFinite(row.reward)&&row.reward>=0?{reward:row.reward}:{}),
@@ -345,11 +389,16 @@ function readCheckinCheck(value:unknown):CheckinCheck|undefined{
   const message=activityText(row.message,500),code=activityText(row.code,80)
   return{date:row.date,checkedAt:new Date(row.checkedAt).toISOString(),status,...(message?{message}:{}),...(code&&/^[A-Z_0-9]{1,80}$/.test(code)?{code}:{})}
 }
-function readIdentity(value:unknown):SessionIdentity|undefined{
+export function readIdentity(value:unknown,previous?:SessionIdentity):SessionIdentity|undefined{
   if(value===undefined)return undefined
   const raw=object(value),result:SessionIdentity={}
   if(typeof raw.userId==='string')result.userId=text(raw.userId,'用户ID',200)
-  if(typeof raw.nickname==='string'&&raw.nickname.trim())result.nickname=text(raw.nickname,'昵称',100)
-  if(typeof raw.avatarUrl==='string'&&raw.avatarUrl.startsWith('https://'))result.avatarUrl=text(raw.avatarUrl,'头像地址',2048)
+  // A malformed optional display field must not make the whole store unreadable.
+  const prior=result.userId&&result.userId===previous?.userId?previous:undefined
+  const nickname=activityText(raw.nickname,100)??prior?.nickname
+  const avatarUrl=activityText(raw.avatarUrl,2048)
+  if(nickname)result.nickname=nickname
+  if(avatarUrl?.startsWith('https://'))result.avatarUrl=avatarUrl
+  else if(prior?.avatarUrl)result.avatarUrl=prior.avatarUrl
   return result
 }

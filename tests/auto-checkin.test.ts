@@ -440,3 +440,71 @@ test.for(['CHECKIN_UNCONFIRMED','CHECKIN_REWARD_FAILED'] as const)('a manual sta
  await f.service.dispatch('POST','/checkin/settings',{enabled:true});await f.service.runAutoCheckin()
  assert.equal(f.calls.length,1)
 })
+
+test.for(['already', 'unavailable'] as const)('a queued manual browser starting after midnight records %s on the new Beijing day', async (status, t) => {
+  const gate = deferred<BrowserResult>()
+  const f = fixture(t, 2, { perform: async input => {
+    if (input.expectedUserId === 'offline-user-1') return { status }
+    input.onClaimSubmitted!()
+    return gate.promise
+  } })
+  vi.setSystemTime(new Date('2026-12-04T15:59:59Z'))
+  const id = f.accounts[1].id
+  f.store.mutate(d => { d.checkins[id] = { date: checkinDate(), checkedAt: new Date().toISOString(), status: 'error', attempts: 2 } })
+  const first = f.service.dispatch('POST', '/checkin', { id: f.accounts[0].id })
+  await until(() => f.calls.length === 1)
+  const next = f.service.dispatch('POST', '/checkin', { id })
+  vi.setSystemTime(new Date('2026-12-04T16:00:01Z'))
+  gate.resolve(success())
+  await Promise.all([first, next])
+  const checkin = f.store.snapshot().checkins[id]
+  assert.equal(checkin.date, '2026-12-05')
+  assert.equal(checkin.status, status)
+  assert.equal(checkin.attempts, 1)
+})
+
+test('a new Beijing day manual request waits for yesterday’s confirmed claim and then shares today’s attempt', async t => {
+  const gate = deferred<BrowserResult>()
+  let submitted = 0
+  const f = fixture(t, 1, { perform: async input => {
+    input.onClaimSubmitted!()
+    if (++submitted === 1) return gate.promise
+    return success()
+  } })
+  vi.setSystemTime(new Date('2026-12-04T15:59:59Z'))
+  const id = f.accounts[0].id, start = () => f.service.dispatch('POST', '/checkin', { id })
+  const old = start()
+  await until(() => submitted === 1)
+  vi.setSystemTime(new Date('2026-12-04T16:00:01Z'))
+  const today = [start(), start()]
+  assert.equal(submitted, 1)
+  gate.resolve(success())
+  const [yesterday, ...current] = await Promise.all([old, ...today])
+  assert.equal((yesterday.checkin as { date: string }).date, '2026-12-04')
+  for (const result of current) assert.equal((result.checkin as { date: string }).date, '2026-12-05')
+  assert.equal(submitted, 2)
+  assert.equal(f.store.snapshot().checkins[id].attempts, 1)
+  assert.equal(f.maxActive(), 1)
+})
+
+test('a manual waiter after midnight cannot replay an unconfirmed submission from the previous day', async t => {
+  const gate = deferred<void>()
+  const f = fixture(t, 1, { perform: async input => {
+    input.onClaimSubmitted!()
+    await gate.promise
+    throw new Error('offline response was lost')
+  } })
+  vi.setSystemTime(new Date('2026-12-04T15:59:59Z'))
+  const id = f.accounts[0].id
+  const start = () => assert.rejects(f.service.dispatch('POST', '/checkin', { id }), { code: 'CHECKIN_UNCONFIRMED' })
+  const original = start()
+  await until(() => f.calls.length === 1)
+  vi.setSystemTime(new Date('2026-12-04T16:00:01Z'))
+  const waiter = start()
+  gate.resolve()
+  await Promise.all([original, waiter])
+  assert.equal(f.calls.length, 1)
+  const checkin = f.store.snapshot().checkins[id]
+  assert.equal(checkin.date, '2026-12-04')
+  assert.equal(checkin.code, 'CHECKIN_UNCONFIRMED')
+})
