@@ -43,7 +43,9 @@ export function apply(ctx:HostContext,config:{enabled?:boolean;autoRestartRunnin
   if(config.enabled===false)return
   const conversations=new FileConversationStore()
   const clientOptions={desktopIdentity:envBoolean('DOUBAO_DOCK_DESKTOP_IDENTITY',true),bridge:envBoolean('DOUBAO_DOCK_SIGNED_BRIDGE',true),bridgePolicy:'strict' as const,bridgePort:envPort('DOUBAO_DOCK_BRIDGE_PORT',9222),autoRestartRunning:config.autoRestartRunning??bridgeRestartAllowed()}
-  const service=new DockService({clientOptions,projectId:config.projectId,projectName:config.projectName,theme:config.theme,onModelsUpdated:()=>{ctx.emit('llm/models-updated','doubao')}})
+  const service=new DockService({clientOptions,projectId:config.projectId,projectName:config.projectName,theme:config.theme,
+    forgetAccountConversations:id=>conversations.forgetAccount(id),
+    onModelsUpdated:()=>{ctx.emit('llm/models-updated','doubao')}})
   const adapter=createDoubaoAdapter({signal:service.signal,clientOptions,createClient:service.createGenerationClient,allowedPluginTools:config.allowedPluginTools,getAccount:service.getAccount,getModels:service.getModels,isAccountCurrent:service.isAccountCurrent,bindAccountPool:service.bindAccountPool,project:service.project,resolveProject:service.resolveProject,conversations,attachments:()=>ctx.get('attachments') as ReturnType<NonNullable<AdapterDeps['attachments']>>,onError:(error,account)=>{try{if(account)service.reportAccountError(account,error)}catch{/* Status persistence must not replace the original error. */}try{service.recordRequestError(error,account)}catch{/* Never replace a generation error with a logging error. */}}})
   const settingsNs=ctx.fiber?.entry?.options?.id || name
   ctx.effect(()=>ctx.llm.registerAdapter(['doubao'],adapter),'doubao: native adapter')

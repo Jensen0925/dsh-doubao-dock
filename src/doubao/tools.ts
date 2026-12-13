@@ -1,4 +1,5 @@
 import { Script, createContext, type Context } from 'node:vm'
+import { NATIVE_IMAGE_TOOL } from './image-routing.js'
 
 /**
  * Adapted from dsh-connect-doubao (https://github.com/Wahwayhale/dsh-connect-doubao).
@@ -268,8 +269,7 @@ export function parseToolCalls(
   for (const fence of fences) {
     if (fence.marker !== '```' || fence.language !== TOOL_FENCE_LANGUAGE) continue
     removed.add(fence)
-    if (!fence.closed) { rejectedCalls = true; rejectedReasons.add('unclosed-fence'); continue }
-    const parsed = parseCallJsonList(fence.body.trim(), declaredTools, patterns)
+    const parsed = parseCallJsonList(fence.body.trim(), declaredTools, patterns, fence.closed)
     rejectedCalls ||= parsed.rejected
     for (const reason of parsed.reasons) rejectedReasons.add(reason)
     for (const name of parsed.rejectedToolNames) rejectedToolNames.add(name)
@@ -296,9 +296,8 @@ export function validateDeclaredToolCalls(calls: readonly EmulatedToolCall[], de
   const rejectedToolNames = new Set<string>()
   const patterns = new SchemaPatterns()
   for (const call of calls) {
-    let args: unknown
-    try { args = JSON.parse(call.arguments) } catch { rejectedReasons.add('invalid-json'); continue }
-    const parsed = parseCallJsonList(JSON.stringify({ name: call.name, arguments: args }), declaredTools, patterns)
+    if (!isJsonObject(call)) { rejectedReasons.add('malformed-call'); continue }
+    const parsed = parseCallJsonList(call, declaredTools, patterns)
     if (parsed.rejected || parsed.calls.length !== 1) {
       for (const reason of parsed.reasons) rejectedReasons.add(reason)
       for (const name of parsed.rejectedToolNames) rejectedToolNames.add(name)
@@ -311,84 +310,61 @@ export function validateDeclaredToolCalls(calls: readonly EmulatedToolCall[], de
     : { calls: dedupeCalls(accepted), rejected: false, rejectedReasons: [], rejectedToolNames: [] }
 }
 
-/** Parse one fence body and enforce the current request's tool allow-list. */
-function parseCallJsonList(
-  raw: string,
-  declaredTools: readonly InboundTool[],
-  patterns: SchemaPatterns,
-): { calls: Array<{ name: string; arguments: string }>; rejected: boolean; reasons: ToolCallRejectionReason[]; rejectedToolNames: string[] } {
-  let value: unknown
-  try {
-    value = JSON.parse(raw)
-  } catch {
-    return { calls: [], rejected: true, reasons: ['invalid-json'], rejectedToolNames: [] }
-  }
-  const items = Array.isArray(value) ? value : [value]
-  const calls: Array<{ name: string; arguments: string }> = []
-  let rejected = false
-  const reasons = new Set<ToolCallRejectionReason>()
-  const rejectedToolNames = new Set<string>()
-  if (items.length === 0) {
-    return { calls: [], rejected: true, reasons: ['malformed-call'], rejectedToolNames: [] }
-  }
-  for (const item of items) {
-    const single = parseSingleCallObject(item)
-    if (single === undefined) {
-      rejected = true
-      reasons.add('malformed-call')
-      continue
-    }
-    const declared = declaredTools.find((tool) => tool.type === 'function' && tool.function?.name === single.name)
-    if (declared === undefined) {
-      rejected = true
-      reasons.add('unknown-tool')
-      continue
-    }
-    let args: unknown
-    try {
-      args = JSON.parse(single.arguments)
-    } catch {
-      rejected = true
-      reasons.add('invalid-json')
-      continue
-    }
-    let matches = false
-    try { matches = isJsonObject(args) && matchesDeclaredSchema(declared.function?.parameters, args, 0, patterns) }
-    catch { /* A regex error or timeout rejects the whole call, including under not/anyOf. */ }
-    if (!matches) {
-      rejected = true
-      reasons.add('schema-mismatch')
-      rejectedToolNames.add(single.name)
-      continue
-    }
-    calls.push({ name: single.name, arguments: JSON.stringify(args) })
-  }
-  return { calls, rejected, reasons: [...reasons], rejectedToolNames: [...rejectedToolNames] }
+// JSON.parse accepts exponents that overflow to Infinity. Reject them before
+// serialization can silently substitute null for a nested numeric argument.
+function serializeArguments(args: Record<string, unknown>): string {
+  return JSON.stringify(args, (_key, value: unknown) => {
+    if (typeof value === 'number' && !Number.isFinite(value)) throw new RangeError('Non-finite tool argument')
+    return value
+  })
 }
 
+/** Match the declared name before checking arguments so malformed calls
+ * retain their identity for the adapter's correction decision. */
+function parseCallJsonList(
+  raw: string | EmulatedToolCall,
+  declaredTools: readonly InboundTool[],
+  patterns: SchemaPatterns,
+  closed = true,
+): { calls: Array<{ name: string; arguments: string }>; rejected: boolean; reasons: ToolCallRejectionReason[]; rejectedToolNames: string[] } {
+  let value: unknown
+  try { value = typeof raw === 'string' ? JSON.parse(raw) : raw }
+  catch { return { calls: [], rejected: true, reasons: [closed ? 'invalid-json' : 'unclosed-fence'], rejectedToolNames: [] } }
+  const items = Array.isArray(value) ? value : [value]
+  const calls: Array<{ name: string; arguments: string }> = []
+  const reasons = new Set<ToolCallRejectionReason>()
+  const rejectedToolNames = new Set<string>()
+  if (!closed) reasons.add('unclosed-fence')
+  else if (!items.length) reasons.add('malformed-call')
+  for (const item of items) {
+    if (!isJsonObject(item)) { reasons.add('malformed-call'); continue }
+    const record = typeof raw === 'string' && isJsonObject(item.function) ? item.function : item
+    const name = typeof raw === 'string' ? record.name ?? record.tool ?? record.function : record.name
+    if (typeof name !== 'string' || !name) { reasons.add('malformed-call'); continue }
+    const declared = declaredTools.find(tool => tool.type === 'function' && tool.function?.name === name)
+    if (!declared) { reasons.add('unknown-tool'); continue }
+    // Keep only declared names, never untrusted names or argument values.
+    const reject = (reason: ToolCallRejectionReason) => { reasons.add(reason); rejectedToolNames.add(name) }
+    if (!closed) { reject('unclosed-fence'); continue }
 
-function parseSingleCallObject(
-  value: unknown,
-): { name: string; arguments: string } | undefined {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) return undefined
-  const outer = value as Record<string, unknown>
-  const record =
-    outer.function !== null && typeof outer.function === 'object' && !Array.isArray(outer.function)
-      ? (outer.function as Record<string, unknown>)
-      : outer
-  const name = record.name ?? record.tool ?? record.function
-  if (typeof name !== 'string' || name === '') return undefined
-  const args = record.arguments ?? record.params ?? record.input ?? {}
-  let parsedArgs: unknown = args
-  if (typeof args === 'string') {
-    try {
-      parsedArgs = JSON.parse(args)
-    } catch {
-      return undefined
+    // Missing text arguments default to an empty object. Explicit null
+    // cannot fall through to an alias; native calls use a JSON string.
+    const field = ['arguments', 'params', 'input'].find(key => Object.hasOwn(record, key))
+    let args: unknown = typeof raw !== 'string' ? raw.arguments : field ? record[field] : {}
+    if (typeof raw !== 'string' && typeof args !== 'string') { reject('malformed-call'); continue }
+    if (typeof args === 'string') {
+      try { args = JSON.parse(args) } catch { reject('invalid-json'); continue }
     }
+    if (!isJsonObject(args)) { reject('malformed-call'); continue }
+    let serialized: string
+    try { serialized = serializeArguments(args) } catch { reject('invalid-json'); continue }
+    let matches = false
+    try { matches = matchesDeclaredSchema(declared.function?.parameters, args, 0, patterns) }
+    catch { /* A regex error or timeout rejects the whole call, including under not/anyOf. */ }
+    if (!matches) { reject('schema-mismatch'); continue }
+    calls.push({ name, arguments: serialized })
   }
-  if (!isJsonObject(parsedArgs)) return undefined
-  return { name, arguments: JSON.stringify(parsedArgs) }
+  return { calls, rejected: reasons.size > 0, reasons: [...reasons], rejectedToolNames: [...rejectedToolNames] }
 }
 
 function isJsonObject(value: unknown): value is Record<string, unknown> {
@@ -749,11 +725,17 @@ export function taskWorkspaceOperationsToDshCalls(input: unknown, declaredTools:
 }
 
 export function dedupeCalls(calls: readonly EmulatedToolCall[]): EmulatedToolCall[] {
+  if (calls.length < 2) return [...calls]
   const seen = new Set<string>()
   const out: EmulatedToolCall[] = []
   for (const call of calls) {
-    const key = `${call.name}\u0000${call.arguments}`
-    if (seen.has(key)) continue
+    // Compare object members irrespective of order, but keep the first call's
+    // wire representation and preserve the order of array arguments.
+    let args = call.arguments
+    try { args = canonicalJson(JSON.parse(args)) } catch { /* Fall back to exact comparison. */ }
+    const key = `${call.name}\u0000${args}`
+    // The image router must see and reject repeated billable requests.
+    if (seen.has(key) && call.name !== NATIVE_IMAGE_TOOL) continue
     seen.add(key)
     out.push(call)
   }

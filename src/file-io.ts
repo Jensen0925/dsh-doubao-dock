@@ -43,6 +43,7 @@ export function readBoundedUtf8File(path: string, maxBytes: number): string {
       size += count
     } while (count && size < buffer.length)
     if (size > maxBytes) throw new Error('File exceeds the byte limit.')
-    return buffer.subarray(0, size).toString('utf8')
+    // A replacement character inside an identifier would silently change its owner.
+    return new TextDecoder('utf-8', { fatal: true }).decode(buffer.subarray(0, size))
   } finally { closeSync(fd) }
 }

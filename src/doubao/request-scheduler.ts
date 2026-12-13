@@ -3,9 +3,14 @@ const COOLDOWN_STEPS_MS = [10_000, 30_000, 120_000] as const
 const MAX_WAITING_REQUESTS = 128
 
 export class RequestCooldownError extends Error {
+  readonly deadline: number
   constructor(readonly retryAfterMs: number) {
     super('该账号请求正在冷却。')
     this.name = 'RequestCooldownError'
+    this.deadline = performance.now() + retryAfterMs
+  }
+  get remainingMs(): number {
+    return Math.max(0, Math.ceil(this.deadline - performance.now()))
   }
 }
 
@@ -18,6 +23,8 @@ export class RequestSessionChangedError extends Error {
 
 export interface RequestSchedulerControl {
   readonly epoch: number
+  /** Requests still preparing to dispatch must not outlive a cooldown. */
+  readonly cooldownVersion: number
   acquire(signal: AbortSignal): Promise<void>
   assertCurrent(epoch: number): void
   assertAvailable(): void
@@ -44,6 +51,7 @@ class AccountRequestScheduler implements RequestSchedulerControl {
   private nextTokenAt = 0
   private cooldownUntil = 0
   private cooldownStep = 0
+  private cooldownCount = 0
   private paused?: Error
   private generation = 0
   private retired = false
@@ -51,8 +59,13 @@ class AccountRequestScheduler implements RequestSchedulerControl {
   private readonly pauseListeners = new Set<(error: Error | undefined) => void>()
 
   get epoch(): number { return this.generation }
+  get cooldownVersion(): number { return this.cooldownCount }
   get pauseReason(): Error | undefined { return this.paused }
-  get retryAt(): number | undefined { return this.cooldownUntil > Date.now() ? this.cooldownUntil : undefined }
+  // Only the displayed deadline uses wall time. Both intervals use elapsed time.
+  get retryAt(): number | undefined {
+    const remaining = this.cooldownUntil - performance.now()
+    return remaining > 0 ? Date.now() + Math.ceil(remaining) : undefined
+  }
   onPause(listener: (error: Error | undefined) => void): () => void {
     this.pauseListeners.add(listener)
     return () => { this.pauseListeners.delete(listener) }
@@ -69,7 +82,7 @@ class AccountRequestScheduler implements RequestSchedulerControl {
 
   assertAvailable(): void {
     if (this.retired) throw new RequestSessionChangedError()
-    const remaining = this.cooldownUntil - Date.now()
+    const remaining = this.cooldownUntil - performance.now()
     if (remaining > 0) throw new RequestCooldownError(Math.ceil(remaining))
     if (this.paused) throw this.paused
   }
@@ -94,10 +107,11 @@ class AccountRequestScheduler implements RequestSchedulerControl {
   }
 
   backoff(): RequestCooldownError {
+    this.cooldownCount++
     const delay = COOLDOWN_STEPS_MS[this.cooldownStep]
     this.cooldownStep = Math.min(this.cooldownStep + 1, COOLDOWN_STEPS_MS.length - 1)
-    this.cooldownUntil = Math.max(this.cooldownUntil, Date.now() + delay)
-    const error = new RequestCooldownError(this.cooldownUntil - Date.now())
+    const error = new RequestCooldownError(delay)
+    this.cooldownUntil = error.deadline
     this.rejectWaiting(error)
     return error
   }
@@ -149,7 +163,7 @@ class AccountRequestScheduler implements RequestSchedulerControl {
     if (this.timer) { clearTimeout(this.timer); this.timer = undefined }
     if (!this.waiting.length) return
     try { this.assertAvailable() } catch (error) { this.rejectWaiting(error as Error); return }
-    const delay = this.nextTokenAt - Date.now()
+    const delay = Math.ceil(this.nextTokenAt - performance.now())
     if (delay > 0) {
       this.timer = setTimeout(() => { this.timer = undefined; this.drain() }, delay)
       this.timer.unref?.()
@@ -158,7 +172,7 @@ class AccountRequestScheduler implements RequestSchedulerControl {
     const waiter = this.waiting.shift()!
     waiter.signal.removeEventListener('abort', waiter.abort)
     if (waiter.signal.aborted) waiter.reject(new DOMException('请求已取消。', 'AbortError'))
-    else { this.nextTokenAt = Date.now() + TOKEN_INTERVAL_MS; waiter.resolve() }
+    else { this.nextTokenAt = performance.now() + TOKEN_INTERVAL_MS; waiter.resolve() }
     this.drain()
   }
 }

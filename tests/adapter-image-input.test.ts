@@ -46,7 +46,19 @@ test('image-only user and tool-result messages read native attachments and send 
   assert.deepEqual(f.calls[0].options.images?.map(image => [image.name, image.mediaType, [...image.data]]), [
     ['image-1', 'image/png', [1, 2, 3]], ['image-2', 'image/png', [1, 2, 3]],
   ])
-  assert.deepEqual(f.reads[0], { ref: attachment(), target: { width: 20, height: 30, maxBytes: 3 } })
+  assert.deepEqual(f.reads[0], { ref: attachment(), target: { width: 20, height: 30, maxBytes: 3, maxImageBytes: 3, imageTargetBytes: 3 } })
+  assert.equal(f.calls[0].options.images?.[0].width, 20)
+  assert.equal(f.calls[0].options.images?.[0].height, 30)
+})
+
+test('Harness 0.3 resized images use the encoded dimensions and media type for upload', async () => {
+  const data = new Uint8Array([7, 8])
+  const f = fixture({ attachments: () => ({
+    readImageRequest: async () => ({ data, mediaType: 'image/jpeg', width: 10, height: 15 }),
+  }) })
+  const chunks = await collect(f.adapter.stream({ model: model.id, messages: [{ role: 'user', content: [picture()] }] }))
+  assert.equal(failure(chunks), undefined)
+  assert.deepEqual(f.calls[0].options.images, [{ data, name: 'image-1', mediaType: 'image/jpeg', width: 10, height: 15 }])
 })
 
 test.each(['user', 'tool', 'compaction'] as const)('offloaded %s images remain text placeholders without attachment reads or uploads', async scenario => {
@@ -92,7 +104,7 @@ test('reusing an image block caches bytes while retaining each prompt attachment
 
 test('image attachment reads use the upload byte budget and request offloading before reading excess images', async () => {
   const f = fixture()
-  assert.deepEqual(f.adapter.imageRequestTarget('doubao', model.id, { width: 20, height: 30, bytes: MAX_INPUT_IMAGE_BYTES + 1 }), { width: 20, height: 30, maxBytes: MAX_INPUT_IMAGE_BYTES })
+  assert.deepEqual(f.adapter.imageRequestTarget('doubao', model.id, { width: 20, height: 30, bytes: MAX_INPUT_IMAGE_BYTES + 1 }), { width: 20, height: 30, maxBytes: MAX_INPUT_IMAGE_BYTES, maxImageBytes: MAX_INPUT_IMAGE_BYTES, imageTargetBytes: MAX_INPUT_IMAGE_BYTES })
   const chunks = await collect(f.adapter.stream({ model: model.id, messages: [{ role: 'user', content: Array.from({ length: MAX_INPUT_IMAGES + 1 }, (_, index) => picture(String(index))) }] }))
   assert.equal(failure(chunks), 'IMAGE_OFFLOAD_REQUIRED')
   assert.equal(failureDetail(chunks)?.offloadImages, 1)
@@ -266,4 +278,81 @@ test('a rejected incremental continuation requests offloading when its fresh ret
   assert.equal(failure(await collect(f.adapter.stream({ ...options, messages: offloaded }))), undefined)
   assert.equal(attempts, 2)
   assert.equal(f.reads.length, MAX_INPUT_IMAGES * 2 + 1)
+})
+
+test.each(['unsupported', 'oversize'])('an %s image returned by Harness fails before the next attachment read and leaves the prefix intact', async mode => {
+  const f = fixture()
+  await collect(f.adapter.stream(first))
+  const before = f.conversations.get(first.sessionId!, account)
+  let reads = 0
+  const retry = fixture({ conversations: f.conversations, attachments: () => ({
+    readImageRequest: async () => {
+      reads++
+      return mode === 'unsupported' ? { data: new Uint8Array(1), mediaType: 'image/unknown' }
+        : { data: new Uint8Array(MAX_INPUT_IMAGE_BYTES + 1), mediaType: 'image/png' }
+    },
+  }) })
+  const rows = await collect(retry.adapter.stream({ ...first, messages: [...first.messages!, reply, { role: 'user', content: [picture('second'), picture('third')] }] }))
+  assert.equal(failure(rows), 'INVALID_IMAGE')
+  assert.equal(retry.calls.length, 0)
+  assert.equal(reads, 1)
+  assert.deepEqual(f.conversations.get(first.sessionId!, account), before)
+})
+
+test('local image rejection cannot start a project lookup or create a project', async () => {
+  let projects = 0
+  const f = fixture({ resolveProject: async () => { projects++; return { projectId: '101' } } })
+  const rows = await collect(f.adapter.stream({ ...first, messages: [{ role: 'user', content: [{ type: 'image' }] }] }))
+  assert.equal(failure(rows), 'INVALID_IMAGE')
+  assert.equal(f.calls.length, 0)
+  assert.equal(projects, 0)
+})
+
+test.each(['readImageRequest', 'readImage'] as const)('cancelling a stalled %s releases both leases before the host returns', async method => {
+  let started!: () => void, unblock!: () => void
+  const reading = new Promise<void>(resolve => { started = resolve })
+  const stalled = new Promise<void>(resolve => { unblock = resolve })
+  const controller = new AbortController()
+  const f = fixture({ attachments: () => ({ [method]: async () => {
+    started()
+    await stalled
+    return { data: new Uint8Array([7]), mediaType: 'image/png' }
+  } }) })
+  const pending = collect(f.adapter.stream({ ...first, signal: controller.signal }))
+  await reading
+  controller.abort()
+  try {
+    const result = await Promise.race([pending, new Promise<undefined>(resolve => setImmediate(() => resolve(undefined)))])
+    assert.ok(result, 'a host that ignores cancellation must not block abort')
+    assert.equal(failure(result), 'ABORTED')
+    assert.equal(f.calls.length, 0)
+    assert.equal(failure(await collect(f.adapter.stream({ ...first, messages: [{ role: 'user', content: 'retry' }] }))), undefined)
+    assert.equal(f.calls.length, 1)
+  } finally { unblock(); await pending }
+})
+
+test.each(['attachment', 'project'] as const)('account removal during %s loading stops the pending generation', async phase => {
+  let current = true, lookups = 0
+  const f = fixture({
+    isAccountCurrent: () => current,
+    attachments: () => ({ readImageRequest: async () => {
+      if (phase === 'attachment') current = false
+      return { data: new Uint8Array([1]), mediaType: 'image/png' }
+    } }),
+    resolveProject: async () => { lookups++; current = false; return { projectId: '123' } },
+  })
+  assert.equal(failure(await collect(f.adapter.stream(first))), 'ACCOUNT_CHANGED')
+  assert.equal(lookups, phase === 'attachment' ? 0 : 1)
+  assert.equal(f.calls.length, 0)
+})
+
+test.each(['prepare', 'stream'] as const)('a prepared generation honours cancellation from %s', async phase => {
+  const f = fixture()
+  const prepare = new AbortController(), stream = new AbortController()
+  const call = await f.adapter.prepareCall('doubao', model.id, prepare.signal)
+  if (phase === 'prepare') prepare.abort()
+  else stream.abort()
+  assert.equal(failure(await collect(call.stream({ ...first, signal: stream.signal }))), 'ABORTED')
+  assert.equal(f.reads.length, 0)
+  assert.equal(f.calls.length, 0)
 })

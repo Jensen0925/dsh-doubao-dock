@@ -97,9 +97,13 @@ jobs:
           retention-days: 7
 
   plugin:
-    name: DeepSeek Harness plugin check
+    name: DeepSeek Harness plugin check (${{ matrix.dsh }})
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        dsh: ['0.2.2-rc.5', '0.3.0-rc.1']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
@@ -118,6 +122,6 @@ jobs:
       - name: Check plugin installation and bundle registration
         uses: bowenliang123/dsh-plugin-checker@e19b9d2f33a0bd3b9636670e4d2525f3ef8ecfb7 # v1
         with:
-          dshVersion: 0.2.2-rc.5
+          dshVersion: ${{ matrix.dsh }}
           pnpmVersion: 10.18.3
           nodeVersion: '24'

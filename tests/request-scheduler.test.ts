@@ -67,6 +67,21 @@ test('an already cancelled request cannot consume an available token', async () 
   assert.equal(vi.getTimerCount(), 0)
 })
 
+test('the 128-waiter limit excludes the active token and cancellation frees one position immediately', async () => {
+  const scheduler = getAccountScheduler(account())
+  await scheduler.acquire(signal())
+  const controllers = Array.from({ length: 128 }, () => new AbortController())
+  const pending = controllers.map((controller, index) => assert.rejects(scheduler.acquire(controller.signal),
+    index === 64 ? { name: 'AbortError' } : cooldown(10_000)))
+  await assert.rejects(scheduler.acquire(signal()), /队列已满/)
+  controllers[64].abort()
+  pending.push(assert.rejects(scheduler.acquire(signal()), cooldown(10_000)))
+  await assert.rejects(scheduler.acquire(signal()), /队列已满/)
+  scheduler.backoff()
+  await Promise.all(pending)
+  assert.equal(vi.getTimerCount(), 0)
+})
+
 test('429 immediately rejects existing waiters and expiry never resumes them', async () => {
   const id = account(), bucket = getAccountScheduler(id)
   await bucket.acquire(signal())
@@ -205,4 +220,30 @@ test('retiring and restoring an account keeps the existing cooldown and escalati
   await vi.advanceTimersByTimeAsync(7500)
   await bucket.acquire(signal())
   assert.equal(bucket.backoff().retryAfterMs, 30000)
+})
+
+test.each([-1, 1])('wall clock jumps (%i hour) cannot stall or accelerate newly queued requests', async hours => {
+  const bucket = getAccountScheduler(account())
+  await bucket.acquire(signal())
+  vi.setSystemTime(Date.now() + hours * 3_600_000)
+  let admitted = false
+  const waiting = bucket.acquire(signal()).then(() => { admitted = true })
+  void waiting.catch(() => {})
+  await vi.advanceTimersByTimeAsync(999)
+  assert.equal(admitted, false)
+  await vi.advanceTimersByTimeAsync(1)
+  assert.equal(admitted, true)
+  await waiting
+})
+
+test.each([-1, 1])('wall clock jumps (%i hour) move the displayed retry date without changing the cooldown', async hours => {
+  const bucket = getAccountScheduler(account())
+  bucket.backoff()
+  await vi.advanceTimersByTimeAsync(2000)
+  vi.setSystemTime(Date.now() + hours * 3_600_000)
+  assert.equal(bucket.retryAt, Date.now() + 8000)
+  assert.throws(() => bucket.assertAvailable(), cooldown(8000))
+  await vi.advanceTimersByTimeAsync(8000)
+  assert.equal(bucket.retryAt, undefined)
+  assert.doesNotThrow(() => bucket.assertAvailable())
 })

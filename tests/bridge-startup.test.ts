@@ -137,6 +137,22 @@ test('a stopped client launches on loopback with the configured debugging port',
   assert.equal(commands().some(command => command.includes('display dialog')), false)
 })
 
+test('Windows launches the stopped D: Work client when only part of the registry query succeeds (#28)', async () => {
+  const root = 'D:\\Program Files\\DoubaoWork'
+  const executable = `${root}\\app\\DoubaoWork.exe`
+  native.existsSync.mockImplementation((path: string) => path === executable || path === `${root}\\DoubaoWork.exe`)
+  const original = native.execFile.getMockImplementation()!
+  native.execFile.mockImplementation((file, args, options, callback) => {
+    if (file === 'powershell.exe' && args.at(-1)?.includes('Get-ItemProperty')) {
+      const stdout = `DoubaoWork|"${root}\\icon.ico"\r\nDoubaoWork|"${root}\\uninstall.exe"\r\n`
+      return callback(Object.assign(new Error('missing HKLM key'), { code: 1 }), stdout, '')
+    }
+    return original(file, args, options, callback)
+  })
+  assert.equal(await launchClient(9222, 'win32', { DOUBAO_DOCK_BRIDGE_RESTART: '1' }, { interactive: false }), true)
+  expect(native.spawn).toHaveBeenCalledExactlyOnceWith(executable, ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=9222'], expect.objectContaining({ shell: false }))
+})
+
 test('Windows discovers a running client installed on a non-system drive', async () => {
   const executable = 'D:\\Program Files (x86)\\Doubao\\app\\Doubao.exe'
   native.existsSync.mockImplementation((value: string) => value === executable)
@@ -211,9 +227,73 @@ test('Windows queries all three DoubaoWork uninstall locations and resolves Chin
   assert.equal(found, executable, `${registryScript}\npaths=${JSON.stringify(native.existsSync.mock.calls)} expected=${JSON.stringify(executable)}`)
 })
 
+test.each([
+  { drive: 'D', directory: 'Program Files', client: 'DoubaoWork' },
+  { drive: 'Z', directory: 'Program Files (x86)', client: 'Doubao' },
+])('Windows probes $drive:\\$directory for $client without uninstall records', async ({ drive, directory, client }) => {
+  const root = `${drive}:\\${directory}\\${client}`
+  const exe = `${root}\\app\\${client}.exe`
+  native.existsSync.mockImplementation(path => path === exe || path === `${root}\\${client}.exe`)
+  native.execFile.mockImplementation((_file, args, _options, callback) => {
+    const command = args.at(-1)
+    if (!command.includes('Get-ItemProperty')) return callback(null, '')
+    assert.match(command, /DriveInfo\]::GetDrives\(\)/)
+    assert.match(command, /DriveType -eq 'Fixed' -and .*\.IsReady/)
+    return callback(null, `Drive|\\\\server\\share\r\nDrive|Q:\\folder\r\nDrive|C:\\\r\nDrive|${drive}:\\\r\n`)
+  })
+  assert.equal(await discoverClientExe('win32', { ProgramFiles: 'C:\\Program Files' }), exe)
+  assert.equal(native.execFile.mock.calls.length, 2)
+  for (const [path] of native.existsSync.mock.calls) assert.match(path, /^[CDZ]:\\/)
+})
+
+const workInstall = 'E:\\Custom Folder\\DoubaoWork'
+test.each([
+  `"${workInstall}\\DoubaoWork.exe",0`,
+  `${workInstall}\\DoubaoWork.exe,0`,
+  `${workInstall}\\icon.ico`,
+  `${workInstall}\\icons.dll,-1`,
+  `${workInstall}\\uninstall.exe /S`,
+])('Windows resolves registry value %s before checking other drives and prefers the app executable', async entry => {
+  const exe = `${workInstall}\\app\\DoubaoWork.exe`
+  native.execFile.mockImplementation((_file, args, _options, callback) =>
+    callback(null, args.at(-1).includes('Get-ItemProperty') ? `Drive|D:\\\r\nDoubaoWork|${entry}\r\n` : ''))
+  assert.equal(await discoverClientExe('win32', {}), exe)
+})
+
+test('Windows retains a valid running path if one process name was missing', async () => {
+  const exe = 'D:\\Custom\\app\\DoubaoWork.exe'
+  native.execFile.mockImplementation((_file, _args, _options, callback) =>
+    callback(Object.assign(new Error('missing process'), { code: 1 }), exe))
+  assert.equal(await discoverClientExe('win32', {}), exe)
+  assert.equal(native.execFile.mock.calls.length, 1)
+})
+
+test('Windows discards partial registry output when discovery is cancelled', async () => {
+  const controller = new AbortController()
+  native.execFile.mockImplementation((_file, args, _options, callback) => {
+    if (!args.at(-1).includes('Get-ItemProperty')) return callback(null, '')
+    controller.abort()
+    return callback(Object.assign(new Error('cancelled'), { code: 1 }), 'DoubaoWork|"D:\\Custom\\icon.ico"')
+  })
+  await assert.rejects(discoverClientExe('win32', {}, controller.signal), { name: 'AbortError' })
+  expect(native.existsSync).not.toHaveBeenCalled()
+})
+
+test.each([
+  { code: 'ENOENT' },
+  { code: 1, killed: true },
+  { code: 1, signal: 'SIGTERM' },
+])('failed Windows probes ignore incomplete output on $code $killed $signal', async fields => {
+  const exe = 'E:\\Custom\\app\\DoubaoWork.exe'
+  native.existsSync.mockImplementation(path => path === exe)
+  native.execFile.mockImplementation((_file, args, _options, callback) =>
+    callback(Object.assign(new Error('incomplete discovery'), fields), args.at(-1).includes('Get-ItemProperty') ? `DoubaoWork|"${exe}"` : exe))
+  assert.equal(await discoverClientExe('win32', {}), undefined)
+})
+
 // Run the production discovery scripts in Windows PowerShell 5.1. Only the
 // process/registry data is replaced; stdout encoding and Node decoding are real.
-test.skipIf(process.platform !== 'win32').each(['running', 'display-icon', 'uninstall'] as const)(
+test.skipIf(process.platform !== 'win32').each(['running', 'display-icon', 'uninstall', 'partial registry'] as const)(
   'Windows PowerShell preserves a Chinese custom path from %s under code page 936', async source => {
     const { execFile: realExecFile } = await vi.importActual<typeof import('node:child_process')>('node:child_process')
     const root = 'D:\\应用程序\\豆包 客户端'
@@ -226,17 +306,19 @@ test.skipIf(process.platform !== 'win32').each(['running', 'display-icon', 'unin
     assert.equal(new TextDecoder('gbk').decode(baseline).trim(), executable, 'fixture must really produce legacy encoded bytes')
     assert.notEqual(baseline.toString('utf8').trim(), executable, 'Node default decoding must reproduce the original failure')
     const processData = source === 'running' ? `[PSCustomObject]@{Path='${executable}'}` : ''
-    const registryData = source === 'display-icon'
+    const registryData = source === 'display-icon' || source === 'partial registry'
       ? `[PSCustomObject]@{DisplayIcon='"${root}\\icon.ico",0'}`
       : `[PSCustomObject]@{UninstallString='"${root}\\uninstall.exe" /S'}`
     const fixture = `${legacyEncoding}
-      function Get-Process { [CmdletBinding()] param([string]$Name) ${processData} }
+      function Get-Process { [CmdletBinding()] param([string[]]$Name) ${processData} }
       function Get-ItemProperty { [CmdletBinding()] param([string]$LiteralPath) ${registryData} }
     `
     native.existsSync.mockImplementation((value: string) => value === executable)
     native.execFile.mockImplementation((file: string, args: string[], options, callback) => {
       assert.equal(file, 'powershell.exe')
-      return realExecFile(file, [...args.slice(0, -1), fixture + args.at(-1)], options, callback)
+      const script = args.at(-1) ?? ''
+      const exit = source === 'partial registry' && script.includes('Get-ItemProperty') ? '\nexit 1' : ''
+      return realExecFile(file, [...args.slice(0, -1), fixture + script + exit], options, callback)
     })
     assert.equal(await discoverClientExe('win32', {}), executable)
   }, 20_000,
@@ -354,6 +436,18 @@ test.each([
   assert.equal(quits, 1)
   assert.equal(forceQuits, 0)
   assert.equal(running, true)
+  expect(native.spawn).not.toHaveBeenCalled()
+})
+
+test('a failed Windows window query with partial stdout never authorizes cleanup', async () => {
+  running = true; runningName = 'DoubaoWork'; quitWorks = false
+  const original = native.execFile.getMockImplementation()!
+  native.execFile.mockImplementation((file, args, options, callback) => {
+    if (args.at(-1)?.includes('ConvertTo-Json')) return callback(Object.assign(new Error('window query failed'), { code: 1 }), '[0]')
+    return original(file, args, options, callback)
+  })
+  await assert.rejects(launchClient(9444, 'win32', env, { autoRestartRunning: true }), { code: 'BRIDGE_QUIT_FAILED' })
+  assert.equal(forceQuits, 0)
   expect(native.spawn).not.toHaveBeenCalled()
 })
 

@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { mkdtempSync, rmSync, existsSync } from 'node:fs'
+import { mkdtempSync, rmSync, existsSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { Readable } from 'node:stream'
@@ -9,6 +9,9 @@ import { apply, Config, inject, name } from '../src/index.js'
 import { ROUTES } from '../src/http.js'
 import { DockService, ROUTE_PREFIX } from '../src/service.js'
 import { DockStore } from '../src/store.js'
+import { ConversationCapacityError, FileConversationStore } from '../src/conversations.js'
+import { DoubaoClient, DoubaoError } from '../src/doubao/client.js'
+import { getAccountScheduler, resetAccountScheduler } from '../src/doubao/request-scheduler.js'
 import { BridgeStartupError, liveBridge } from '../src/doubao/bridge.js'
 import type { GenerateOptions, HostChunk } from '../src/adapter.js'
 import type { ModelConfig } from '../src/types.js'
@@ -152,6 +155,102 @@ test('activation returns a valid void Cordis effect and installs the adapter, di
     assert.equal(f.discoveries[0]?.namespace, name)
     assert.deepEqual(f.requestedServices, [['webServer', 'connection']])
   } finally { f.dispose() }
+})
+
+function removalFixture() {
+  const f = fixture(), store = new DockStore(f.home)
+  const add = (name: string) => store.account(store.saveSession({
+    cookie: `sessionid=offline-${name}`, userAgent: 'Offline', capturedAt: '2026-12-07', query: { aid: 'offline', device_id: 'offline' },
+  }, { userId: name }, name, 'manual').id)!
+  const kept = add('kept'), removed = add('removed')
+  const conversations = new FileConversationStore(f.home)
+  conversations.set('shared', removed, { conversationId: 'removed-thread' })
+  conversations.set('shared', kept, { conversationId: 'kept-thread' })
+  return { ...f, store, removed, kept, conversations, scheduler: getAccountScheduler(removed.id),
+    dispose() { f.dispose(); resetAccountScheduler(removed.id); resetAccountScheduler(kept.id) },
+  }
+}
+
+test('removing an idle account reclaims only its local cursor slots and retains its durable pause', async () => {
+  const f = removalFixture()
+  try {
+    const rows = Array.from({ length: 4096 }, (_, index) => {
+      const account = index === 0 ? f.removed : f.kept
+      return { sessionId: index < 2 ? 'shared' : 'other-' + index, accountId: account.id, userId: account.identity?.userId,
+        conversation: { conversationId: 'thread-' + index } }
+    })
+    writeFileSync(f.conversations.file, JSON.stringify({ version: 1, bindings: rows }))
+    assert.throws(() => new FileConversationStore(f.home).reserve('new', f.kept), ConversationCapacityError)
+    f.activate()
+    f.scheduler.pause(new DoubaoError('offline', 'RISK_CHALLENGE', 429))
+    await f.request('/accounts/remove', { id: f.removed.id })
+    const saved = new FileConversationStore(f.home)
+    assert.equal(saved.get('shared', f.removed), undefined)
+    assert.equal(saved.get('shared', f.kept)?.conversationId, 'thread-1')
+    saved.reserve('new', f.kept)()
+    f.scheduler.pause(new DoubaoError('late', 'GENERATION_UNCONFIRMED', 409))
+    assert.equal(new DockStore(f.home).requestBarrier(f.removed)?.code, 'RISK_CHALLENGE')
+  } finally { f.dispose() }
+})
+
+test('an account removed during generation keeps its observer and local cursors through the last ACK', async () => {
+  const f = removalFixture()
+  vi.stubEnv('DOUBAO_DOCK_DESKTOP_IDENTITY', '0')
+  const model: ModelConfig = { id: 'offline', modelItemKey: '9', name: 'Offline', mode: 'work', source: 'manual', enabled: true,
+    contextWindow: 128000, maxTokens: 8192, images: false, reasoning: false, tools: false, thinking: 'disabled' }
+  const stream = vi.spyOn(DoubaoClient.prototype, 'streamWorkChat').mockImplementation(async function* () {
+    yield { text: 'first answer' }
+    yield { conversation: { conversationId: 'late-ack' }, text: 'last answer' }
+    yield { done: true }
+  })
+  let iterator: AsyncIterator<HostChunk> | undefined
+  try {
+    f.store.mutate(state => { state.models = [model] })
+    f.activate()
+    const adapter = f.adapters[0].adapter as { stream(options: GenerateOptions): AsyncIterable<HostChunk> }
+    iterator = adapter.stream({ sessionId: 'new', model: model.id, messages: [{ role: 'user', content: 'offline' }] })[Symbol.asyncIterator]()
+    assert.equal((await iterator.next()).value?.type, 'block-start')
+    await f.request('/accounts/remove', { id: f.removed.id })
+    f.scheduler.pause(new DoubaoError('offline', 'GENERATION_UNCONFIRMED', 409))
+    assert.equal(new DockStore(f.home).requestBarrier(f.removed)?.code, 'GENERATION_UNCONFIRMED')
+    assert.equal(new FileConversationStore(f.home).get('shared', f.removed)?.conversationId, 'removed-thread')
+    assert.equal((await iterator.next()).value?.type, 'text-delta')
+    assert.equal((await iterator.next()).value?.type, 'text-delta')
+    assert.equal(new FileConversationStore(f.home).get('new', f.removed)?.conversationId, 'late-ack')
+    while (!(await iterator.next()).done) { /* Let the adapter save its late cursor and release its lease. */ }
+    const saved = new FileConversationStore(f.home)
+    assert.equal(saved.get('shared', f.removed), undefined)
+    assert.equal(saved.get('new', f.removed), undefined)
+    assert.equal(saved.get('shared', f.kept)?.conversationId, 'kept-thread')
+    f.scheduler.pause(new DoubaoError('late', 'RISK_CHALLENGE', 429))
+    assert.equal(new DockStore(f.home).requestBarrier(f.removed)?.code, 'GENERATION_UNCONFIRMED')
+  } finally { await iterator?.return?.(); stream.mockRestore(); vi.unstubAllEnvs(); f.dispose() }
+})
+
+test('a failed removal keeps local cursors and a failed cleanup cannot undo a committed removal', async () => {
+  const f = removalFixture()
+  const cleanup = vi.spyOn(FileConversationStore.prototype, 'forgetAccount').mockImplementation(() => { throw new Error('private-storage-detail') })
+  const mutate = vi.spyOn(DockStore.prototype, 'mutate')
+  try {
+    f.activate()
+    mutate.mockImplementationOnce(() => { throw new Error('offline persistence failure') })
+    const failed = await f.rawRequest('/accounts/remove', { id: f.removed.id })
+    assert.ok(failed.status >= 400)
+    assert.equal(cleanup.mock.calls.length, 0)
+    assert.doesNotThrow(() => f.scheduler.assertAvailable())
+    assert.ok(new DockStore(f.home).account(f.removed.id))
+    assert.equal((await f.request('/accounts/remove', { id: f.removed.id })).ok, true)
+    assert.deepEqual(cleanup.mock.calls, [[f.removed.id]])
+    const saved = new DockStore(f.home)
+    assert.equal(saved.account(f.removed.id), undefined)
+    assert.equal(saved.account()?.id, f.kept.id)
+    const activities = saved.snapshot('activities').activities
+    assert.ok(activities.some(row => row.action === 'account.remove' && row.status === 'success'))
+    assert.ok(activities.some(row => row.errorCode === 'CONVERSATION_CLEANUP_FAILED' && row.accountId === f.removed.id))
+    assert.doesNotMatch(JSON.stringify(activities), /private-storage-detail/)
+    f.scheduler.pause(new DoubaoError('late', 'RISK_CHALLENGE', 429))
+    assert.equal(new DockStore(f.home).requestBarrier(f.removed), undefined)
+  } finally { mutate.mockRestore(); cleanup.mockRestore(); f.dispose() }
 })
 
 test('plugin configuration controls automatic restart in the registered adapter, with explicit false overriding the environment', async () => {
@@ -303,15 +402,15 @@ test('host access is checked per request and admitted requests still reach the H
   } finally { f.dispose() }
 })
 
-test.for(['0.2.2-rc.5', '0.2.3-alpha.2'] as const)('settings reads and writes return JSON over HTTP with DSH %s admission', async version => {
+test.for(['0.2.2-rc.5', '0.2.3-alpha.2', '0.3.0-rc.1'] as const)('settings reads and writes return JSON over HTTP with DSH %s admission', async version => {
   const f = fixture()
-  const peer: HostPeer = { principal: { kind: 'owner' }, signal: new AbortController().signal }
+  // Since 0.2.3-alpha.2 the web server passes the Peer it has already admitted.
+  const peer: HostPeer | undefined = version === '0.2.2-rc.5' ? undefined : { principal: { kind: 'owner' }, signal: new AbortController().signal }
   const errors: unknown[] = []
   const server = createServer((req, res) => {
     const route = f.routes.find(route => route.path === req.url)
     if (!route) { res.writeHead(404); res.end(); return }
-    // rc.5 supplies two arguments; alpha.2 supplies the Peer it already admitted.
-    Promise.resolve().then(() => route.handler(req, res, version === '0.2.3-alpha.2' ? peer : undefined)).catch(error => {
+    Promise.resolve().then(() => route.handler(req, res, peer)).catch(error => {
       errors.push(error)
       res.writeHead(400)
       res.end()
@@ -320,7 +419,7 @@ test.for(['0.2.2-rc.5', '0.2.3-alpha.2'] as const)('settings reads and writes re
   try {
     f.activate()
     // Re-admitting a modern request must not replace the host-selected identity.
-    if (version === '0.2.3-alpha.2') f.rejectRequests(503)
+    if (peer) f.rejectRequests(503)
     await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve))
     const address = server.address()
     assert.ok(address && typeof address !== 'string')
@@ -333,7 +432,7 @@ test.for(['0.2.2-rc.5', '0.2.3-alpha.2'] as const)('settings reads and writes re
     assert.equal(saved.status, 200)
     assert.match(saved.headers.get('content-type') ?? '', /^application\/json/)
     assert.equal((await saved.json()).ok, true)
-    assert.equal(f.accessChecks.length, version === '0.2.2-rc.5' ? 2 : 0)
+    assert.equal(f.accessChecks.length, peer ? 0 : 2)
     assert.deepEqual(errors, [])
   } finally {
     server.closeAllConnections()

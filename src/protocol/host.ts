@@ -1,10 +1,15 @@
+/** Harness 0.2 reads maxBytes. 0.3 splits the same budget into a limit and a preferred target. */
+export function hostImageTarget(width: number, height: number, maxBytes: number) {
+  return { width, height, maxBytes, maxImageBytes: maxBytes, imageTargetBytes: maxBytes }
+}
+
 /** Optional host dependency; standalone tests never need the Harness installed. */
 export class FallbackLlmAdapter {
   providerInfo(provider: string): object { return { id: provider, name: provider } }
   providerRetryPolicy(): unknown { return undefined }
   imageRequestPricing(): unknown { return undefined }
   imageRequestTarget(_provider: string, _model: string, image: { width: number; height: number; bytes: number }): object {
-    return { width: image.width, height: image.height, maxBytes: image.bytes }
+    return hostImageTarget(image.width, image.height, image.bytes)
   }
   async listModels(_provider: string): Promise<unknown[]> { return [] }
   async resolveModel(provider: string, model: string): Promise<object> { return { provider, id: model, name: model } }

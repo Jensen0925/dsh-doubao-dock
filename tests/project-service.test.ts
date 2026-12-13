@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { test, type TestContext } from 'vitest'
+import { test, vi, type TestContext } from 'vitest'
 import type { DoubaoClient } from '../src/doubao/client.js'
 import type { DoubaoProjectSummary } from '../src/doubao/project.js'
 import { DockService } from '../src/service.js'
@@ -124,4 +124,20 @@ test.for(['remove', 'dispose'] as const)('%s cancels pending project work', asyn
   else await service.dispose()
   assert.equal(upstream.aborted, true)
   await rejected
+})
+
+test('the project cache expires at ten minutes and on a backwards clock jump', async t => {
+  vi.useFakeTimers({ toFake: ['Date'] })
+  t.onTestFinished(() => { vi.useRealTimers() })
+  const now = Date.now()
+  let calls = 0
+  const { service, account } = fixture(t, async () => project(String(++calls)))
+  const lookup = async () => (await service.resolveProject(account))?.projectId
+  assert.equal(await lookup(), '1')
+  vi.setSystemTime(now + 599_999)
+  assert.equal(await lookup(), '1')
+  vi.setSystemTime(now + 600_000)
+  assert.equal(await lookup(), '2')
+  vi.setSystemTime(now + 599_999)
+  assert.equal(await lookup(), '3')
 })

@@ -64,6 +64,29 @@ export function parseCheckinResult(payload: unknown): CheckinResult {
   return { status: data.idempotent === true ? 'already' : 'success', ...(reward !== undefined ? { reward } : {}) }
 }
 
+/** Display fields must survive the same validation after a save and reload. */
+function menuLabel(value: unknown, max: number): string | undefined {
+  if (typeof value !== 'string' || /[\u0000-\u001f\u007f-\u009f]/.test(value)) return undefined
+  const label = value.trim()
+  return label && label.length <= max ? label : undefined
+}
+
+function modelBadge(tags: unknown): string | undefined {
+  if (!Array.isArray(tags)) return undefined
+  const seen = new Set<string>()
+  let badge = ''
+  for (const tag of tags) {
+    const label = menuLabel(record(tag)?.text, 100)
+    if (!label || seen.has(label)) continue
+    const next = badge ? badge + ' · ' + label : label
+    // Keep complete tags so a partial multiplier is never displayed.
+    if (next.length > 100) continue
+    seen.add(label)
+    badge = next
+  }
+  return badge || undefined
+}
+
 /** IDs are deliberately strings. Only models explicitly grouped as work are offered. */
 export function parseModels(payload: unknown): ModelConfig[] {
   const data = record(record(payload)?.data)
@@ -76,32 +99,29 @@ export function parseModels(payload: unknown): ModelConfig[] {
     const menu = record(active?.menu_conf_v2)
     const modelList = record(menu?.model_list)
     const legacy = record(active?.menu_conf)
-    const items = modelList?.item_list ?? legacy?.item_list
+    const items = Array.isArray(modelList?.item_list) ? modelList.item_list : legacy?.item_list
     if (!Array.isArray(items)) continue
     for (const raw of items) {
       const item = record(raw)
       const id = string(item?.model_item_key)
-      const name = string(item?.name)
-      if (!item || !id || !name || !/^[\w-]{1,200}$/.test(id) || seen.has(id)) continue
-      if (String(item.default_mode) !== '3' && !name.startsWith('工作任务')) continue
+      const name = menuLabel(item?.name, 100)
+      if (!item || !id || !name || !/^[A-Za-z0-9][\w-]{0,199}$/.test(id) || seen.has(id)) continue
+      if (item.default_mode !== '3' && item.default_mode !== 3 && !name.startsWith('工作任务')) continue
       if (id === '4' || /即将下线|已下线/.test(name)) continue
       seen.add(id)
       const options = record(item.reasoning_effort_config)?.option_list
       const levels = Array.isArray(options) ? options.flatMap((rawOption) => {
         const option = record(rawOption)
         const level = number(option?.level)
-        const label = string(option?.name)
+        const label = menuLabel(option?.name, 40)
         return level === undefined || !label || !Number.isSafeInteger(level) ? [] : [{ id: String(level), name: label, level }]
       }) : []
-      const tags = [...new Set(Array.isArray(item.tag_list) ? item.tag_list.flatMap(tag => {
-        const label = string(record(tag)?.text)?.trim()
-        return label ? [label] : []
-      }) : [])]
+      const badge = modelBadge(item.tag_list)
       rows.push({
         id, modelItemKey: id, name, enabled: false, mode: 'work', source: 'remote',
         // Only claim reasoning when the live menu provides its supported effort ladder.
         contextWindow: DEFAULT_CONTEXT_WINDOW, maxTokens: 8192, images: false, reasoning: levels.length > 0, tools: true, thinking: levels.length > 0 ? 'enabled' : 'disabled',
-        ...(tags.length ? { badge: tags.join(' · ') } : {}),
+        ...(badge ? { badge } : {}),
         ...(requiresSubscription({ name }) ? { subscriptionRequired: true } : {}),
         ...(levels.length ? { reasoningLevels: uniqueReasoningLevels(levels) } : {}),
       })
@@ -117,6 +137,33 @@ function uniqueReasoningLevels(levels: ModelConfig['reasoningLevels']): NonNulla
     seen.add(level.level)
     return true
   })
+}
+
+/** Discovery returns the full ladder. At the storage boundary preserve menu
+ * order, the saved preference and the last valid level used by buildWorkBody. */
+export function storableModel(row: ModelConfig, preferredEffort = row.defaultReasoningEffort): ModelConfig {
+  if (!row.reasoningLevels?.length) return row
+  const levels = row.reasoningLevels.filter(item => item.level >= 0 && item.level <= 100 && Number.isSafeInteger(item.level)
+    && menuLabel(item.name, 40) && menuLabel(item.id, 20))
+  if (levels.length === row.reasoningLevels.length && levels.length <= 20) return row
+  const result = { ...row }
+  if (levels.length > 20) {
+    const selected = levels.findIndex(item => item.id === preferredEffort)
+    const extra = selected >= 19 && selected < levels.length - 1 ? [levels[selected]] : []
+    result.reasoningLevels = [...levels.slice(0, 19 - extra.length), ...extra, levels[levels.length - 1]]
+  } else if (levels.length) result.reasoningLevels = levels
+  else {
+    delete result.reasoningLevels
+    result.reasoning = false
+    result.thinking = 'disabled'
+  }
+  if (!result.reasoningLevels?.some(level => level.id === result.defaultReasoningEffort)) delete result.defaultReasoningEffort
+  return result
+}
+
+function pointAmount(value: unknown): number | undefined {
+  const parsed = number(value)
+  return parsed !== undefined && parsed <= Number.MAX_SAFE_INTEGER ? parsed : undefined
 }
 
 /** Quota amounts stay unknown when the server supplies neither amounts nor percentage. */
@@ -136,9 +183,9 @@ export function parseQuota(payload: unknown): QuotaSummary {
         const limit = record(rawWindow)
         if (!limit) continue
         const type = number(limit.window_type)
-        const name = string(group?.feature_group_name) ?? ({ 1: '5 小时额度', 2: '每周额度', 3: '活动赠送额度', 4: '套餐积分' } as Record<number, string>)[type ?? 0] ?? '可用额度'
-        const total = number(limit.total_amount)
-        const used = number(limit.used_amount)
+        const name = menuLabel(group?.feature_group_name, 200) ?? ({ 1: '5 小时额度', 2: '每周额度', 3: '活动赠送额度', 4: '套餐积分' } as Record<number, string>)[type ?? 0] ?? '可用额度'
+        const total = pointAmount(limit.total_amount)
+        const used = pointAmount(limit.used_amount)
         const percent = number(limit.used_percent)
         const end = number(limit.end_time)
         const actualAmounts = total !== undefined && used !== undefined
@@ -161,10 +208,11 @@ export function parseQuota(payload: unknown): QuotaSummary {
     }
   }
   const subscription = record(record(data.current_subscription)?.display)
+  const planName = menuLabel(subscription?.short_name, 200) ?? menuLabel(subscription?.product_name, 200)
   return {
-    ...(string(subscription?.short_name) ?? string(subscription?.product_name) ? { planName: string(subscription?.short_name) ?? string(subscription?.product_name) } : {}),
-    ...(available !== undefined ? { available } : {}),
-    ...(expiringSoon !== undefined ? { expiringSoon } : {}),
+    ...(planName ? { planName } : {}),
+    ...(pointAmount(available) !== undefined ? { available } : {}),
+    ...(pointAmount(expiringSoon) !== undefined ? { expiringSoon } : {}),
     windows, updatedAt: new Date().toISOString(),
   }
 }
@@ -365,11 +413,15 @@ function creationImage(value: unknown): DoubaoImage | undefined {
   for (const variant of IMAGE_VARIANTS) {
     const candidate = record(image[variant]), url = string(candidate?.url)?.trim()
     if (!url) continue
-    const taskId = typeof creation?.id === 'string' || typeof creation?.id === 'number' ? String(creation.id) : undefined
+    // A rounded numeric task ID can alias several distinct images.
+    const id = creation?.id
+    const taskId = typeof id === 'number' && Number.isSafeInteger(id) && id >= 0 ? String(id) : string(id)?.trim()
+    const key = string(image.key)?.trim()
+    const width = candidate?.width, height = candidate?.height
     return { url, variant,
-      ...(taskId ? { taskId } : {}), ...(string(image.key) ? { key: string(image.key) } : {}),
-      ...(typeof candidate?.width === 'number' ? { width: candidate.width } : {}),
-      ...(typeof candidate?.height === 'number' ? { height: candidate.height } : {}),
+      ...(taskId ? { taskId } : {}), ...(key ? { key } : {}),
+      ...(typeof width === 'number' && Number.isSafeInteger(width) && width > 0 ? { width } : {}),
+      ...(typeof height === 'number' && Number.isSafeInteger(height) && height > 0 ? { height } : {}),
     }
   }
   return undefined
@@ -384,8 +436,11 @@ export function mergeImage(out: DoubaoImage[], image: DoubaoImage): void {
   let merged = out[matches[0]]
   // A later frame may connect two earlier records that only knew different aliases.
   for (const next of [...matches.slice(1).map(index => out[index]), image]) {
-    merged = rank(next) <= rank(merged) ? { ...merged, ...next }
-      : { ...next, ...merged, taskId: merged.taskId ?? next.taskId, key: merged.key ?? next.key }
+    const [best, other] = rank(next) <= rank(merged) ? [next, merged] : [merged, next]
+    // A thumbnail's dimensions do not describe the full-size result.
+    merged = best.url === other.url ? { ...other, ...best } : { ...best }
+    if (!merged.taskId && other.taskId) merged.taskId = other.taskId
+    if (!merged.key && other.key) merged.key = other.key
   }
   out[matches[0]] = merged
   for (const index of matches.slice(1).reverse()) out.splice(index, 1)
@@ -419,8 +474,26 @@ export function collectImages(node: unknown, out: DoubaoImage[] = [], depth = 0)
   return out
 }
 
-export interface BlockState { thinkingIds: Set<string>; active?: 'text' | 'reasoning'; titles: Set<string>; titlesByBlock: Map<string, string>; suppressedSummary: Map<string, string>; summaryEmitted: Set<string>; textByBlock: Map<string, string> }
-export function blockState(): BlockState { return { thinkingIds: new Set(), titles: new Set(), titlesByBlock: new Map(), suppressedSummary: new Map(), summaryEmitted: new Set(), textByBlock: new Map() } }
+interface ThinkingRoot { id: string; closed: boolean }
+export interface BlockState {
+  // All descendants share the root's eligibility for anonymous deltas.
+  thinkingRoots: Map<string, ThinkingRoot>
+  active?: 'text' | 'reasoning'
+  activeThinking?: ThinkingRoot
+  titles: Set<string>
+  titlesByBlock: Map<string, string>
+  suppressedSummary: Map<string, string>
+  summaryEmitted: Set<string>
+  textByBlock: Map<string, string>
+}
+export function blockState(): BlockState { return { thinkingRoots: new Map(), titles: new Set(), titlesByBlock: new Map(), suppressedSummary: new Map(), summaryEmitted: new Set(), textByBlock: new Map() } }
+function startAnswer(state: BlockState, id: string | undefined): void {
+  // Only an identified answer supersedes the old root permanently. Anonymous
+  // snapshots can still alternate between a parent's children and plain text.
+  if (id && state.activeThinking) state.activeThinking.closed = true
+  state.active = 'text'
+  state.activeThinking = undefined
+}
 export type TextPayloadKind = 'delta' | 'snapshot'
 function blockText(value: string, state: BlockState, kind: TextPayloadKind, id: string | undefined, channel: 'text' | 'reasoning', field: 'text' | 'summary'): string {
   if (!id) return value
@@ -444,9 +517,15 @@ export function collectText(node: unknown, state: BlockState, kind: TextPayloadK
   if (typeof item.block_type === 'number') {
     const id = string(item.block_id)
     const parent = string(item.parent_id)
-    if (item.block_type === 10040 && id) state.thinkingIds.add(id)
-    const thinking = item.block_type === 10040 || Boolean(parent && state.thinkingIds.has(parent))
-    if (thinking && id) state.thinkingIds.add(id)
+    const isRoot = item.block_type === 10040
+    let root = parent ? state.thinkingRoots.get(parent) : undefined
+    if (isRoot && id) {
+      root = state.thinkingRoots.get(id)
+      if (root?.id !== id) root = { id, closed: false }
+      if (item.is_finish === true) root.closed = true
+    }
+    const thinking = isRoot || root !== undefined
+    if (root && id) state.thinkingRoots.set(id, root)
     const content = record(item.content)
     const textBlock = record(content?.text_block)
     const thinkingBlock = record(content?.thinking_block)
@@ -462,7 +541,8 @@ export function collectText(node: unknown, state: BlockState, kind: TextPayloadK
     }
     else if (thinking && summary && !PLACEHOLDER.test(summary.trim())) {
       const output = blockText(summary, state, kind, id, 'reasoning', 'summary')
-      const title = id ? (state.titlesByBlock.get(id) ?? (parent ? state.titlesByBlock.get(parent) : undefined))?.trim() : undefined
+      const title = id ? state.titlesByBlock.get(id) ?? (parent ? state.titlesByBlock.get(parent) : undefined)
+        ?? (root ? state.titlesByBlock.get(root.id) : undefined) : undefined
       const normalized = summary.trim()
       const suppressed = id ? state.suppressedSummary.get(id) : undefined
       const emitted = id ? state.summaryEmitted.has(id) : false
@@ -480,18 +560,32 @@ export function collectText(node: unknown, state: BlockState, kind: TextPayloadK
         if (id) state.summaryEmitted.add(id)
       }
       // Preserve the existing title presentation deduplication.
-      state.titles.add(summary)
+      state.titles.add(normalized)
     }
     if (thinking && thinkingBlock && thinkingBlock.empty_disable_click !== true) {
       const title = [thinkingBlock.finish_title, thinkingBlock.unfold_streaming_title, thinkingBlock.streaming_title]
         .find(candidate => typeof candidate === 'string' && candidate.trim() && !PLACEHOLDER.test(candidate.trim()))
       if (typeof title === 'string') {
-        if (id) state.titlesByBlock.set(id, title)
-        if (!state.titles.has(title)) { state.titles.add(title); reasoning += `${reasoning ? '\n\n' : ''}${title}\n\n` }
+        const normalized = title.trim()
+        if (id) state.titlesByBlock.set(id, normalized)
+        if (!state.titles.has(normalized)) { state.titles.add(normalized); reasoning += `${reasoning ? '\n\n' : ''}${title}\n\n` }
       }
     }
-    if (!thinking && textBlock) state.active = 'text'
-    else if (thinking && item.is_finish !== true && (value || item.block_type !== 10040 || state.active === undefined)) state.active = 'reasoning'
+    if (!thinking && textBlock) {
+      if (id) state.thinkingRoots.delete(id)
+      startAnswer(state, id)
+    } else if (isRoot && item.is_finish === true && state.active === 'reasoning' && root === state.activeThinking) {
+      // A final answer may start directly with an anonymous delta. Late
+      // patches with an explicit reasoning ID still belong to that block.
+      state.active = undefined
+      state.activeThinking = undefined
+    } else if (thinking && !root?.closed && item.is_finish !== true && (value || !isRoot || state.active !== 'text' || item.is_finish === false)) {
+      // Keep the old ID for late patches, but only the new root can direct
+      // subsequent anonymous deltas even if the old finish marker is missing.
+      if (state.activeThinking && root !== state.activeThinking) state.activeThinking.closed = true
+      state.active = 'reasoning'
+      state.activeThinking = root
+    }
     // The text block above was already consumed; visit only nested block collections.
     for (const [key, child] of Object.entries(item)) {
       if (key === 'content') {
@@ -501,8 +595,10 @@ export function collectText(node: unknown, state: BlockState, kind: TextPayloadK
       } else if (typeof child === 'object' && child !== null) { const part = collectText(child, state, kind, depth + 1); text += part.text; reasoning += part.reasoning }
     }
   } else if (typeof item.text === 'string' && !('content_block' in item) && !('message' in item) && (typeof item.id === 'string' || depth === 0)) {
-    const thinking = typeof item.id === 'string' ? state.thinkingIds.has(item.id) : state.active === 'reasoning'
-    const output = blockText(item.text, state, kind, string(item.id), thinking ? 'reasoning' : 'text', 'text')
+    const id = string(item.id)
+    const thinking = id ? state.thinkingRoots.has(id) : state.active === 'reasoning'
+    if (id && !thinking) startAnswer(state, id)
+    const output = blockText(item.text, state, kind, id, thinking ? 'reasoning' : 'text', 'text')
     if (thinking) reasoning = output; else text = output
   } else {
     for (const child of Object.values(item)) if (typeof child === 'object' && child !== null) { const part = collectText(child, state, kind, depth + 1); text += part.text; reasoning += part.reasoning }

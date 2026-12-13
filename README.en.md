@@ -51,7 +51,7 @@ The check-in screenshot shows **20 demo credits** claimed per account without co
 
 Before installing, you need:
 
-- **DeepSeek Harness** with third-party bundle support. Host interfaces were checked against `0.2.2-rc.5`; see the [compatibility notes (Chinese)](docs/DEVELOPMENT.md#环境准备).
+- **DeepSeek Harness** with third-party bundle support. The current source has been checked against the host interfaces in `0.2.2-rc.5` and `0.3.0-rc.1`. See the [compatibility notes (Chinese)](docs/DEVELOPMENT.md#环境准备).
 - A Doubao account with access to **Work mode**.
 - **Chrome or Edge on the computer running the plugin**, for sign-in in a separate window and check-in in headless mode.
 
@@ -256,7 +256,11 @@ Accounts show request pauses and cooldowns separately from cached sign-in health
 
 Browser sign-in verifies the account in its own official page. Cookie and backup imports restore the imported session in a separate temporary browser and verify that session, rather than trusting the desktop account's identity. Image-upload authorization is prepared through the signing bridge; object-storage uploads retain their temporary credentials and native HMAC protocol.
 
-Disable desktop device-ID reading with `DOUBAO_DOCK_DESKTOP_IDENTITY=0`. Setting `DOUBAO_DOCK_SIGNED_BRIDGE=0` blocks account APIs locally with `BRIDGE_DISABLED`; it never enables direct requests. The bridge's default debugging port is `9222`, configurable through `DOUBAO_DOCK_BRIDGE_PORT`. On Windows, both the Doubao and Doubao Work processes are recognized; installations on custom drives are located from running process paths, uninstall records, and common installation roots. `DOUBAO_DOCK_CLIENT_PATH` remains available as an explicit override. Doubao Work's `chrome://doubaowork-chat` page is also accepted as a signing page; identity and business requests include the browser's existing cookies, which are verified and pinned before dispatch. A running desktop client without the debugging port requires a restart; the default flow asks first, and background account or allowance checks do not prompt or quit the client. Doubao Work compatibility is covered by offline fixtures; live validation of its signing SDK remains separate.
+Disable desktop device-ID reading with `DOUBAO_DOCK_DESKTOP_IDENTITY=0`. Setting `DOUBAO_DOCK_SIGNED_BRIDGE=0` blocks account APIs locally with `BRIDGE_DISABLED`; it never enables direct requests. The bridge's default debugging port is `9222`, configurable through `DOUBAO_DOCK_BRIDGE_PORT`.
+
+On Windows, the plugin looks for Doubao Work and Doubao using running processes and uninstall records. It then checks common installation folders, including `Program Files` and `Program Files (x86)` on local fixed drives. When both the installation folder and its `app` subfolder contain the executable, the plugin prefers the one in `app`. To set the path explicitly, point `DOUBAO_DOCK_CLIENT_PATH` to the client executable, such as `D:\Program Files\DoubaoWork\app\DoubaoWork.exe`.
+
+Doubao Work's `chrome://doubaowork-chat` page is also accepted as a signing page; identity and business requests include the browser's existing cookies, which are verified and pinned before dispatch. A running desktop client without the debugging port requires a restart; the default flow asks first, and background account or allowance checks do not prompt or quit the client. Doubao Work compatibility is covered by offline fixtures; live validation of its signing SDK remains separate.
 
 These changes close unsigned business-request paths and automatic replay after risk refusals. They cannot guarantee long-term freedom from upstream account restrictions or verification requirements. The new paths have only been tested offline; success, refusal, completion, and stream-interruption rates still require observations from actual use. Complete verification manually only when the official page presents it, then save a verified login to lift a local verification pause.
 

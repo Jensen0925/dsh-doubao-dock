@@ -334,3 +334,66 @@ test.for(['renew', 'remove', 'dispose'] as const)('daily-status results are disc
   await rejected
   assert.deepEqual(store.snapshot(), before, 'an obsolete observation must not restore check-in status or any other account state')
 })
+
+test('an explicitly expired login during quota refresh takes precedence over a successful identity probe', async t => {
+  const { service, accounts, checkinReads, store } = fixture(t, undefined, async () => { throw new DoubaoError('offline expired', 'AUTH', 401) })
+  const id = accounts[0].id
+  const result = await service.dispatch('POST', '/accounts/check', { id })
+  assert.equal((result.health as Health).state, 'credentials')
+  assert.equal(store.snapshot().checkinChecks[id].code, 'SESSION_EXPIRED')
+  assert.deepEqual(checkinReads, [])
+})
+
+test.for(['already', 'unavailable'] as const)('an automatic claim queued behind a daily %s observation skips the browser and consumes no attempt', async (status, t) => {
+  let release!: () => void, entered!: () => void, claims = 0
+  const started = new Promise<void>(resolve => { entered = resolve })
+  const { service, store, accounts } = fixture(t, undefined, undefined, async () => {
+    await new Promise<void>(resolve => { release = resolve; entered() })
+    return { status }
+  }, async input => { claims++; input.onClaimSubmitted!(); return { status: 'success' } })
+  const id = accounts[0].id
+  await service.dispatch('POST', '/accounts/remove', { id: accounts[1].id })
+  const checking = service.dispatch('POST', '/accounts/check', { id })
+  await started
+  await service.dispatch('POST', '/checkin/settings', { enabled: true })
+  const automatic = service.runAutoCheckin()
+  release()
+  await Promise.all([checking, automatic])
+  assert.equal(claims, 0)
+  assert.equal(store.snapshot().checkinChecks[id].status, status)
+  assert.equal(store.snapshot().checkins[id], undefined)
+  const manual = await service.dispatch('POST', '/checkin', { id })
+  assert.equal((manual.checkin as { status: string }).status, status === 'already' ? 'already' : 'success')
+  assert.equal(claims, status === 'already' ? 0 : 1)
+})
+
+test('a manual claim queued behind an already-signed observation consumes no attempt', async t => {
+  let release!: () => void, entered!: () => void, claims = 0
+  const started = new Promise<void>(resolve => { entered = resolve })
+  const { service, store, accounts } = fixture(t, undefined, undefined, async () => {
+    await new Promise<void>(resolve => { release = resolve; entered() })
+    return { status: 'already' }
+  }, async () => { claims++; return { status: 'success' } })
+  const id = accounts[0].id, checking = service.dispatch('POST', '/accounts/check', { id })
+  await started
+  const manual = service.dispatch('POST', '/checkin', { id })
+  release()
+  const [, response] = await Promise.all([checking, manual])
+  assert.equal(claims, 0)
+  assert.equal((response.checkin as { status: string }).status, 'already')
+  assert.equal(store.snapshot().checkins[id], undefined)
+})
+
+test('invalid optional profile fields cannot break the next restart or replace good display fields', async t => {
+  const { service, accounts, store, reopen } = fixture(t, async account => ({
+    userId: account.identity!.userId, nickname: '长'.repeat(101), avatarUrl: 'https://example.org/' + 'a'.repeat(2048),
+  }))
+  const id = accounts[0].id
+  const saved = { userId: 'first', nickname: '离线账号', avatarUrl: 'https://example.org/first' }
+  store.mutate(d => { d.accounts[0].identity = saved })
+  await service.dispatch('POST', '/accounts/check', { id })
+  const restarted = reopen()
+  assert.deepEqual(store.account(id)?.identity, saved)
+  assert.deepEqual(restarted.state().accounts.find(row => row.id === id)?.identity, saved)
+  assert.equal(store.snapshot().health[id].state, 'available')
+})

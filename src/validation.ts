@@ -32,7 +32,7 @@ export function validateAccountBackup(value: unknown): AccountBackup {
   let bytes:number
   try{bytes=Buffer.byteLength(JSON.stringify({backup:raw}),'utf8')}catch{throw new InputError('账号备份必须为有效 JSON')}
   if(bytes>ACCOUNT_IMPORT_MAX_BYTES)throw new InputError('账号备份超过 2 MiB 上限，请分批导出和导入')
-  const accounts=raw.accounts.map(value=>{const row=object(value);return{label:text(row.label,'账号名称',80),session:validateSession(row.session)}})
+  const accounts=Array.from(raw.accounts,value=>{const row=object(value);return{label:text(row.label,'账号名称',80),session:validateSession(row.session)}})
   return{format:ACCOUNT_BACKUP_FORMAT,version:1,exportedAt,accounts}
 }
 function integer(value: unknown, name: string, min: number, max: number): number {
@@ -40,9 +40,12 @@ function integer(value: unknown, name: string, min: number, max: number): number
   return value
 }
 export function validateModels(value: unknown): ModelConfig[] {
-  if(!Array.isArray(value)||value.length>200)throw new InputError('模型列表最多包含 200 个模型')
+  // Existing installations can already have 200 catalog entries plus the
+  // locally generated Seedream alias. Keep that exact shape readable/editable.
+  if(!Array.isArray(value)||value.length>201||(value.length===201&&!value.some(row=>row?.id==='image-gen'&&row.source==='fallback')))throw new InputError('模型列表最多包含 200 个模型和一个内置生图入口')
   const ids=new Set<string>()
-  return value.map(raw=>{
+  // Visit holes as undefined so a sparse draft cannot serialize to null rows.
+  return Array.from(value,raw=>{
     const item=object(raw),id=text(item.id,'模型 ID',256),modelItemKey=text(item.modelItemKey,'工作模型 Key',256)
     if(!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(id)||!/^[a-zA-Z0-9][a-zA-Z0-9._:/-]*$/.test(modelItemKey))throw new InputError('模型 ID 和 Key 只能包含字母、数字及 . _ : / -')
     if(ids.has(id))throw new InputError('模型 ID 不能重复');ids.add(id)
@@ -56,7 +59,7 @@ export function validateModels(value: unknown): ModelConfig[] {
     if(item.subscriptionRequired!==undefined&&typeof item.subscriptionRequired!=='boolean')throw new InputError('订阅要求必须为布尔值')
     if(requiresSubscription({...result,subscriptionRequired:item.subscriptionRequired===true}))result.subscriptionRequired=true
     if(typeof item.badge==='string'&&item.badge.trim())result.badge=text(item.badge,'模型角标',100)
-    if(Array.isArray(item.reasoningLevels)){if(item.reasoningLevels.length>20)throw new InputError('推理档位过多');result.reasoningLevels=item.reasoningLevels.map(raw=>{const level=object(raw);return{id:text(level.id,'推理档位ID',20),name:text(level.name,'推理档位名称',40),level:integer(level.level,'推理档位',0,100)}})}
+    if(Array.isArray(item.reasoningLevels)){if(item.reasoningLevels.length>20)throw new InputError('推理档位过多');result.reasoningLevels=Array.from(item.reasoningLevels,raw=>{const level=object(raw);return{id:text(level.id,'推理档位ID',20),name:text(level.name,'推理档位名称',40),level:integer(level.level,'推理档位',0,100)}})}
     if(item.defaultReasoningEffort!==undefined){const effort=text(item.defaultReasoningEffort,'默认推理强度',20);if(!result.reasoningLevels?.some(level=>level.id===effort))throw new InputError('默认推理强度必须使用该模型目录提供的档位');result.defaultReasoningEffort=effort}
     return result
   })

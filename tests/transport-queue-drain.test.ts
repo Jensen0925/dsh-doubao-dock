@@ -108,6 +108,57 @@ test.each(['stalled-request', 'stalled-body'] as const)('a queued ACK %s drains 
   assert.equal(f.ackSignal()?.aborted, true)
 })
 
+test('signed ACK polling leaves the queue when the JSON transport starts and drains after the terminal frame', async () => {
+  const f = fixture()
+  let ackSignal: AbortSignal | undefined
+  const client = new DoubaoClient({ session, accountId: f.accountId, identity: { userId: 'offline-user' }, bridgeTransport: {
+    available: async () => true, ensure: async () => true,
+    stream: async function* () { f.ready(); yield text + end },
+    json: async (url, _body, _port, signal) => {
+      if (f.note(url) === PATHS.identity) return { status: 200, text: await identity().text() }
+      assert.equal(new URL(url).pathname, PATHS.ack)
+      assert.ok(signal)
+      ackSignal = signal
+      return new Promise<never>((_resolve, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }))
+    },
+  } })
+  const run = f.observe(track(collect(client.streamWorkChat('offline', { model, signal: f.controller.signal }))))
+  await f.started
+  await vi.advanceTimersByTimeAsync(1000)
+  assert.equal(ackSignal?.aborted, false)
+  await vi.advanceTimersByTimeAsync(4499)
+  assert.equal(run.settled(), false)
+  await vi.advanceTimersByTimeAsync(1)
+  assert.equal(ackSignal?.aborted, true)
+  assert.equal((await run.completed).at(-1)?.done, true)
+})
+
+test('completed metadata commands after the terminal frame do not consume the empty ACK budget', async () => {
+  let polls = 0, complete = 0, release!: () => void
+  const waiting = new Promise<void>(resolve => { release = resolve })
+  const client = new DoubaoClient({ session, requestForTests: async url => {
+    const path = new URL(String(url)).pathname
+    if (path === PATHS.chat) return new Response(text + end)
+    if (path === PATHS.ack) {
+      await waiting
+      if (++polls === 5) return command()
+      const metadata = { id: 'init_agent_workspace', input: { operations: [{ type: 'ensure_dir', path: '.sessions' }] } }
+      return Response.json({ code: 0, data: { msgs: [{ body: { cmd_call: metadata } }] } })
+    }
+    if (path === PATHS.complete) complete++
+    return Response.json({ code: 0 })
+  } })
+  const stream = client.streamWorkChat('offline', { model, declaredTools: tools })
+  assert.equal((await stream.next()).value?.text, 'preparing write')
+  const pending = track(collect(stream))
+  await vi.advanceTimersByTimeAsync(0)
+  release()
+  const events = await pending
+  assert.equal(polls, 5)
+  assert.equal(complete, 5)
+  assert.equal(events.at(-1)?.handoff, true)
+})
+
 test.each(['timeout', 'cancel'] as const)('overall %s stops an ACK still in the account queue without reporting success', async stop => {
   const f = terminalFixture('command', stop === 'timeout' ? 4500 : 30000)
   const failed = assert.rejects(f.completed, error => stop === 'timeout'

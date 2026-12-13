@@ -43,6 +43,52 @@ test('a model-test authentication failure immediately marks its account credenti
   assert.equal(store.snapshot('health').health[account.id].state, 'credentials')
 })
 
+test('model-test revision checks reject a stale or deleted model before dispatch and allow legacy requests', async t => {
+  let calls = 0
+  const { store, service } = fixture(t, async () => { calls++; return { latencyMs: 2 } })
+  const expectedRevision = service.state().modelRevision
+  const testModel = (revision?: unknown) => service.dispatch('POST', '/models/test', { id: model.id, expectedRevision: revision })
+  for (const invalid of [null, -1, 1.5, String(expectedRevision), Number.MAX_SAFE_INTEGER + 1]) {
+    await assert.rejects(testModel(invalid), { code: 'INVALID_INPUT' })
+  }
+  store.mutate(state => { state.models[0].modelItemKey = 'replacement' })
+  await assert.rejects(testModel(expectedRevision), { code: 'MODEL_CONFIG_CONFLICT', status: 409 })
+  assert.equal(calls, 0)
+  await testModel(service.state().modelRevision)
+  await testModel()
+  store.mutate(state => { state.models = [] })
+  await assert.rejects(testModel(expectedRevision), { code: 'MODEL_CONFIG_CONFLICT', status: 409 })
+  assert.equal(calls, 2)
+})
+
+test('a model-test waiting for generation capacity rechecks its saved revision and releases the lease on conflict', async t => {
+  let calls = 0
+  const { store, service, account } = fixture(t, async () => { calls++; return { latencyMs: 2 } })
+  const release = await acquireAccountGeneration(account.id)
+  try {
+    const pending = service.dispatch('POST', '/models/test', { id: model.id, expectedRevision: service.state().modelRevision })
+    const rejected = assert.rejects(pending, { code: 'MODEL_CONFIG_CONFLICT', status: 409 })
+    store.mutate(state => { state.models[0].maxTokens = 1024 })
+    release(); await rejected
+    assert.equal(calls, 0)
+    await service.dispatch('POST', '/models/test', { id: model.id, expectedRevision: service.state().modelRevision })
+    assert.equal(calls, 1)
+  } finally { release() }
+})
+
+test.for(['success', 'failure'] as const)('a late model-test %s for an obsolete revision cannot update history or account state', async (outcome, t) => {
+  let finish!: () => void
+  const { store, service } = fixture(t, () => new Promise((resolve, reject) => {
+    finish = () => outcome === 'success' ? resolve({ latencyMs: 3 }) : reject(new DoubaoError('offline failure', 'AUTH', 401))
+  }))
+  const pending = service.dispatch('POST', '/models/test', { id: model.id, expectedRevision: service.state().modelRevision })
+  const rejected = assert.rejects(pending, { code: 'MODEL_CONFIG_CONFLICT', status: 409 })
+  store.mutate(state => { state.models[0].modelItemKey = 'updated' })
+  const before = store.snapshot()
+  finish(); await rejected
+  assert.deepEqual(store.snapshot(), before)
+})
+
 test('an obsolete model-test authentication failure cannot affect the renewed account or its activity', async t => {
   let fail!: (error: Error) => void
   const { store, service } = fixture(t, () => new Promise((_resolve, reject) => { fail = reject }))
@@ -129,4 +175,21 @@ test('a bound model-test result cannot be attributed to an account selected duri
  store.saveSession({...session,cookie:'sessionid=late-switched-account'},{userId:'late-switch-user'},'Other','manual')
  finish({latencyMs:1});await rejected
  assert.equal(store.snapshot().activities.some(activity=>activity.action==='models.test'),false)
+})
+
+test.for(['target', 'other'] as const)('a queued legacy model test checks only its target after a change to %s', async (changed, t) => {
+  let calls = 0
+  const { store, service, account } = fixture(t, async () => { calls++; return { latencyMs: 2 } })
+  const release = await acquireAccountGeneration(account.id)
+  try {
+    const pending = service.dispatch('POST', '/models/test', { id: model.id })
+    store.mutate(state => {
+      if (changed === 'target') state.models[0].maxTokens = 4096
+      else state.models.push({ ...model, id: 'other', modelItemKey: 'other' })
+    })
+    release()
+    if (changed === 'target') await assert.rejects(pending, { code: 'MODEL_CONFIG_CONFLICT' })
+    else assert.equal((await pending).ok, true)
+    assert.equal(calls, changed === 'target' ? 0 : 1)
+  } finally { release() }
 })

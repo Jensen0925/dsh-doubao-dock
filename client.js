@@ -627,6 +627,23 @@ window.__ModuleLoader__.load({
     function formatCredits(value) {
       return Number.isFinite(value) ? creditFormatter.format(value) : '—'
     }
+    const isRow = (row) => !!row && typeof row === 'object' && !Array.isArray(row)
+    const validRows = (value) => Array.isArray(value) && value.every(isRow)
+    const validQuota = (quota) => isRow(quota) && (quota.windows == null || validRows(quota.windows))
+    function validateAccounts(accounts) {
+      if (!validRows(accounts) || accounts.some((account) => typeof account.id !== 'string' || typeof account.label !== 'string' || (account.quota != null && !validQuota(account.quota)))) {
+        throw new Error('插件返回的账号列表不完整，请刷新后重试。')
+      }
+    }
+    function validateState(data) {
+      // Check the collections consumed by render before publishing any part of the snapshot.
+      validateAccounts(data.accounts)
+      if (!validRows(data.models) ||
+          data.models.some((model) => typeof model.id !== 'string' || typeof model.name !== 'string' || (model.reasoningLevels != null && !validRows(model.reasoningLevels))) ||
+          [data.accountPoolIds, data.accountCheckingIds].some((ids) => ids != null && !Array.isArray(ids))) {
+        throw new Error('插件返回的账号或模型列表不完整，请刷新后重试。')
+      }
+    }
     function checkinToday(status) {
       const today = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10)
       return status?.date === today
@@ -699,6 +716,7 @@ window.__ModuleLoader__.load({
         try {
           let result = await request(refresh ? '/quotas/refresh' : '/state', refresh ? {} : undefined, controller.signal)
           if (current !== sequence.current) return null
+          validateAccounts(result.accounts)
           setSnapshot(result)
           if (!refresh && result.activeAccountId) {
             try {
@@ -877,6 +895,7 @@ window.__ModuleLoader__.load({
         error.code = result.code
         throw error
       }
+      if (path === '/quota' && (typeof result.accountId !== 'string' || !validQuota(result.quota))) throw new Error('插件返回的额度信息不完整，请刷新后重试。')
       return result
     }
     function Button({ children, icon, variant, className = '', busy, ...props }) {
@@ -926,6 +945,8 @@ window.__ModuleLoader__.load({
     function SettingsPage() {
       const [tab, setTab] = useState('accounts')
       const [state, setState] = useState(null)
+      const stateRef = useRef(state)
+      stateRef.current = state
       const [models, setModels] = useState([])
       const [modelSaveStatus, setModelSaveStatus] = useState(null)
       const [modelTestResults, setModelTestResults] = useState({})
@@ -965,6 +986,7 @@ window.__ModuleLoader__.load({
       const modalRef = useRef(null)
       modalRef.current = modal
       const applyState = useCallback((data, replaceModels = false) => {
+        validateState(data)
         const adoptModels = replaceModels || !modelDraftDirty.current
         const sequence = stateQuotaReads.current.get(data) ?? ++quotaReadSequence.current
         const previous = latestQuota.current
@@ -978,6 +1000,14 @@ window.__ModuleLoader__.load({
           setQuota(nextQuota); setQuotaError(error); setQuotaLoading(false)
         }
         setState(data)
+        // A directory refresh can replace the configuration behind an existing ID.
+        setModelTestResults((previous) => {
+          const entries = Object.entries(previous)
+          if (!entries.length) return previous
+          const saved = new Map(data.models.map((model) => [model.id, model]))
+          const valid = entries.filter(([id, result]) => !result.config || result.config === JSON.stringify(saved.get(id)))
+          return valid.length === entries.length ? previous : Object.fromEntries(valid)
+        })
         if (adoptModels) {
           modelDraftRevision.current = Number.isSafeInteger(data.modelRevision) && data.modelRevision >= 0 ? data.modelRevision : 0
           setModels(data.models.map((model) => ({ ...model })))
@@ -1011,7 +1041,10 @@ window.__ModuleLoader__.load({
             const next = await readState(current.signal)
             if (disposed || !next) return
             applyState(next); setLoadError('')
-          } catch { /* The next explicit settings action can retry a failed read. */ }
+          } catch (error) {
+            // A focus refresh can supersede the first load before we have anything to show.
+            if (!stateRef.current && !disposed && error?.name !== 'AbortError') setLoadError(error.message)
+          }
         }
         accountListeners.add(listener)
         const interval = setInterval(listener, 60 * 1000)
@@ -1089,7 +1122,7 @@ window.__ModuleLoader__.load({
           }
         }).finally(() => { if (current()) setQuotaLoading(false) })
         return () => { disposed = true; controller.abort() }
-      }, [state?.activeAccountId])
+      }, [state?.activeAccountId, state?.accountVersions?.[state.activeAccountId]])
       const dirty = state ? JSON.stringify(models) !== JSON.stringify(state.models) : false
       const activeQuota = quota || state?.accounts.find((account) => account.id === state.activeAccountId)?.quota || null
       modelDraftDirty.current = dirty
@@ -1098,27 +1131,52 @@ window.__ModuleLoader__.load({
         if (busyRef.current || (['/login/start', '/accounts/verify'].includes(path) && isLoggingIn(loginRef.current))) return null
         if (path === '/login/confirm' && (!isLoggingIn(loginRef.current) || !loginRef.current.verification || !loginRef.current.awaitingConfirmation)) return null
         busyRef.current = true; stateRevision.current += 1; setBusy(path); setFlash(null)
-        if (path.startsWith('/quota') || path === '/accounts/check' || path === '/checkin/all' || path === '/checkin/settings') quotaRevision.current += 1
+        if (path.startsWith('/quota') || path === '/accounts/check' || path === '/checkin/all' || path === '/checkin/settings') {
+          // The superseded GET can no longer release its loading indicator, even on failure.
+          quotaRevision.current += 1
+          setQuotaLoading(false)
+        }
         const reportSuccess = (result) => { if (success) { const feedback = typeof success === 'function' ? success(result) : success; setFlash(typeof feedback === 'string' ? { text: feedback, error: false } : feedback) } }
         let confirmed = null
         try {
           const result = await request(path, data, signal)
           if (!mounted.current || signal?.aborted) return null
-          if (result.login) { loginRef.current = result.login; setLogin(result.login) }
-          if (result.login?.state === 'error') throw new Error(result.login.message || '登录验证失败，请重新登录。')
+          // Full state responses include the last login status even for unrelated actions.
+          if ((path.startsWith('/login/') || path === '/accounts/verify') && result.login) {
+            loginRef.current = result.login; setLogin(result.login)
+            if (result.login.state === 'error') throw new Error(result.login.message || '登录验证失败，请重新登录。')
+          }
           confirmed = result
+          if (path === '/activities/clear') {
+            setActivityOnlyErrors(false); setActivityCopy(null)
+            setState((previous) => ({ ...previous, activities: [] }))
+          }
           // Notify other views as soon as the write is confirmed, even if our refresh fails.
           if (path.startsWith('/accounts/') || path.startsWith('/quota') || path === '/checkin/all' || path === '/checkin/settings') accountsChanged()
           // Confirmed transitions need no state read; polling loads the saved account.
           if ((['/login/start', '/accounts/verify', '/login/confirm'].includes(path) && isLoggingIn(result.login)) || (path === '/login/cancel' && result.login?.state === 'cancelled')) { reportSuccess(result); return result }
           const next = (path === '/quotas/refresh' || path === '/checkin/all' || path === '/checkin/settings' || path === '/accounts/auto-switch') && Array.isArray(result.accounts) ? result : await readState(signal)
           if (!mounted.current || signal?.aborted) return null
-          if (next) applyState(next, replaceModels)
+          // Check-in errors describe claims. Only quota refresh errors belong in balance details.
+          if (next) applyState(path === '/checkin/all' && next === result ? { ...next, errors: undefined } : next, replaceModels)
           if (result.quota) { setQuota(result.quota); setQuotaError('') }
           reportSuccess(result)
           return result
         } catch (error) {
           if (!mounted.current || signal?.aborted) return null
+          // A successful account edit is durable even if the following GET fails.
+          if (confirmed && path === '/accounts/save') {
+            setState((previous) => ({ ...previous, accounts: previous.accounts.map((account) => account.id === data.id ? { ...account, label: data.label } : account) }))
+          } else if (confirmed && path === '/accounts/activate') {
+            applyState({ ...stateRef.current, activeAccountId: data.id, login: loginRef.current })
+          } else if (confirmed && path === '/accounts/remove') {
+            const current = stateRef.current
+            const accounts = current.accounts.filter((account) => account.id !== data.id)
+            const accountPoolIds = (current.accountPoolIds || []).filter((id) => id !== data.id)
+            const activeAccountId = current.activeAccountId === data.id ? accounts[0]?.id ?? null : current.activeAccountId
+            const accountCheckingIds = current.accountCheckingIds?.filter((id) => id !== data.id)
+            applyState({ ...current, accounts, accountPoolIds, accountCheckingIds, activeAccountId, autoSwitch: current.autoSwitch && !!accountPoolIds.length, login: loginRef.current })
+          }
           setFlash({ text: confirmed ? `操作已完成，但页面状态刷新失败。请刷新页面确认结果。${error.message}` : error.message, error: true })
           return confirmed
         }
@@ -1250,6 +1308,7 @@ window.__ModuleLoader__.load({
         // Older services do not publish versions. Send the binding fields as a
         // pair so a cached legacy snapshot cannot produce an incomplete request.
         const accountBinding = typeof accountSessionVersion === 'string' && accountSessionVersion ? { accountId, accountSessionVersion } : {}
+        const expectedRevision = Number.isSafeInteger(state.modelRevision) && state.modelRevision >= 0 ? state.modelRevision : undefined
         const savedModels = new Map(state.models.map((model) => [model.id, model]))
         if ((batch && dirty) || targets.some((model) => JSON.stringify(model) !== JSON.stringify(savedModels.get(model.id)))) {
           setFlash({ text: '请先保存模型配置，再进行测试。', error: true }); return
@@ -1260,14 +1319,14 @@ window.__ModuleLoader__.load({
         setModelTestRun({ batch, completed: 0, total: targets.length })
         setModelTestResults((previous) => ({ ...previous, ...Object.fromEntries(targets.map((model) => [model.id, { state: 'waiting' }])) }))
         const results = []
-        let accountChanged = false
+        let stopReason = ''
         try {
           for (const model of targets) {
             if (!mounted.current || controller.signal.aborted) return
             setModelTestResults((previous) => ({ ...previous, [model.id]: { state: 'testing' } }))
             let result
             try {
-              const response = await request('/models/test', { id: model.id, ...accountBinding }, controller.signal)
+              const response = await request('/models/test', { id: model.id, ...accountBinding, expectedRevision }, controller.signal)
               if ((response.accountId !== undefined && response.accountId !== accountId) || (accountBinding.accountSessionVersion && response.accountSessionVersion !== undefined && response.accountSessionVersion !== accountSessionVersion)) {
                 const error = new Error('模型测试返回的账号或登录会话与本批次不一致，请刷新后重试。')
                 error.code = 'ACCOUNT_CHANGED'
@@ -1276,17 +1335,17 @@ window.__ModuleLoader__.load({
               result = { state: 'success', latencyMs: response.latencyMs }
             } catch (error) {
               if (error?.name === 'AbortError' || controller.signal.aborted || !mounted.current) return
-              accountChanged = error?.code === 'ACCOUNT_CHANGED'
+              if (error?.code === 'ACCOUNT_CHANGED' || error?.code === 'MODEL_CONFIG_CONFLICT') {
+                stopReason = error.code === 'ACCOUNT_CHANGED' ? '账号或登录会话已变化，请确认当前账号后重新测试' : '模型配置已更新，请确认最新配置后重新测试'
+                setModelTestResults((previous) => Object.fromEntries(Object.entries(previous).filter(([, value]) => !['waiting', 'testing'].includes(value.state))))
+                break
+              }
               result = { state: 'error', error: error.message }
             }
             if (!mounted.current || controller.signal.aborted) return
             results.push({ model, ...result })
-            setModelTestResults((previous) => ({ ...previous, [model.id]: result }))
+            setModelTestResults((previous) => ({ ...previous, [model.id]: { ...result, config: JSON.stringify(model) } }))
             setModelTestRun({ batch, completed: results.length, total: targets.length })
-            if (accountChanged) {
-              setModelTestResults((previous) => Object.fromEntries(Object.entries(previous).filter(([, value]) => value.state !== 'waiting')))
-              break
-            }
           }
           let refreshError = ''
           try {
@@ -1295,13 +1354,13 @@ window.__ModuleLoader__.load({
             if (next) applyState(next)
           } catch (error) {
             if (error?.name === 'AbortError' || controller.signal.aborted || !mounted.current) return
-            refreshError = `测试结果已保留，但刷新状态失败：${error.message}`
+            refreshError = `${stopReason ? '' : '测试结果已保留，但'}刷新状态失败：${error.message}`
           }
           const passed = results.filter((result) => result.state === 'success').length
           const failed = results.length - passed
           const first = results[0]
-          const text = accountChanged ? '测试已停止：账号或登录会话已变化，请确认当前账号后重新测试；剩余模型未发送。' : batch ? `启用模型测试完成：${passed} 个通过，${failed} 个失败。` : passed ? `模型测试通过 · ${first.model.name}${Number.isFinite(first.latencyMs) ? ` · ${first.latencyMs} ms` : ''}。` : `「${first.model.name}」测试失败：${first.error}`
-          setFlash({ text: `${text}${refreshError ? ` ${refreshError}` : ''}`, error: failed > 0 || !!refreshError })
+          const text = stopReason ? `测试已停止：${stopReason}${results.length + 1 < targets.length ? '；剩余模型未发送' : ''}。` : batch ? `启用模型测试完成：${passed} 个通过，${failed} 个失败。` : passed ? `模型测试通过 · ${first.model.name}${Number.isFinite(first.latencyMs) ? ` · ${first.latencyMs} ms` : ''}。` : `「${first.model.name}」测试失败：${first.error}`
+          setFlash({ text: `${text}${refreshError ? ` ${refreshError}` : ''}`, error: !!stopReason || failed > 0 || !!refreshError })
         } finally {
           if (modelTestController.current === controller) modelTestController.current = null
           busyRef.current = false
@@ -1538,7 +1597,7 @@ window.__ModuleLoader__.load({
           h('div', { className: 'dbd-section-head' }, h('div', null,
             h('div', { className: 'dbd-activity-heading' }, h('h2', null, '活动记录'), errorCount ? h('span', { className: 'dbd-activity-alert' }, h(Icon, { name: 'info', size: 12 }), errorCount + ' 条异常') : null),
             h('p', { className: 'dbd-description' }, '查看账号、签到和模型操作的具体结果。仅本机记录，不含登录凭据或对话内容。')),
-            h('div', { className: 'dbd-actions' }, h('label', { className: 'dbd-filter-switch-label' }, '仅看异常', h('button', { type: 'button', role: 'switch', className: 'dbd-filter-switch', 'aria-label': '仅看异常', 'aria-checked': activityOnlyErrors, onClick: () => setActivityOnlyErrors((value) => !value) })), h(Button, { icon: 'refresh', disabled: !!busy, onClick: async () => { if (busyRef.current) return; busyRef.current = true; setBusy('refresh'); setFlash(null); try { const next = await readState(); if (next) { applyState(next); setFlash({ text: '活动记录已刷新。', error: false }) } } catch (e) { if (mounted.current) setFlash({ text: e.message, error: true }) } finally { busyRef.current = false; if (mounted.current) setBusy('') } } }, '刷新'), h(Button, { disabled: !!busy || !activities.length, onClick: () => { if (window.confirm('清空本机全部活动记录？此操作无法撤销。')) { setActivityCopy(null); void run('/activities/clear', {}, '活动记录已清空。') } } }, '清空记录'))),
+            h('div', { className: 'dbd-actions' }, h('label', { className: 'dbd-filter-switch-label' }, '仅看异常', h('button', { type: 'button', role: 'switch', className: 'dbd-filter-switch', 'aria-label': '仅看异常', 'aria-checked': activityOnlyErrors, onClick: () => setActivityOnlyErrors((value) => !value) })), h(Button, { icon: 'refresh', disabled: !!busy, onClick: async () => { if (busyRef.current) return; busyRef.current = true; setBusy('refresh'); setFlash(null); try { const next = await readState(); if (next) { applyState(next); setFlash({ text: '活动记录已刷新。', error: false }) } } catch (e) { if (mounted.current) setFlash({ text: e.message, error: true }) } finally { busyRef.current = false; if (mounted.current) setBusy('') } } }, '刷新'), h(Button, { disabled: !!busy || !activities.length, onClick: () => { if (window.confirm('清空本机全部活动记录？此操作无法撤销。')) void run('/activities/clear', {}, '活动记录已清空。') } }, '清空记录'))),
           records.length ? groups.map((group) => h('section', { className: 'dbd-activity-day', key: group.key, 'aria-label': group.label + '的活动记录' }, h('h3', { className: 'dbd-activity-day-title' }, group.label, h('span', null, group.entries.length + ' 条')), h('div', { className: 'dbd-activity-list' }, group.entries.map(renderEvent)))) : h(Empty, { icon: 'activity', title: activityOnlyErrors ? '暂无异常记录' : '这里会记录你的操作', text: activityOnlyErrors ? '当前没有失败或部分完成的操作。' : '账号登录、签到和模型配置完成后会显示在这里。' }))
       }
       const diagnosticsPanel = () => h(React.Fragment, null,

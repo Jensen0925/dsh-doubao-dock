@@ -49,8 +49,9 @@ export class BridgeUnavailableError extends DoubaoError {
 }
 export class WorkCooldownError extends DoubaoError {
   constructor(retryAfterMs: number) {
-    const delay = Number.isFinite(retryAfterMs) ? Math.max(1, Math.min(120000, Math.ceil(retryAfterMs))) : 120000
-    super(`该账号请求正在冷却，请至少等待 ${Math.ceil(delay / 1000)} 秒后再手动尝试；本轮未发送或重放模型请求。`, 'REQUEST_COOLDOWN', 429, undefined, true)
+    const delay = Number.isFinite(retryAfterMs) ? Math.max(0, Math.min(120000, Math.ceil(retryAfterMs))) : 120000
+    super(delay ? `该账号请求正在冷却，请至少等待 ${Math.ceil(delay / 1000)} 秒后再手动尝试；本轮未发送或重放模型请求。`
+      : '该请求在等待期间遇到账号冷却，已取消。请手动重试。', 'REQUEST_COOLDOWN', 429, undefined, true)
     this.retryAfterMs = delay
   }
 }
@@ -219,6 +220,21 @@ interface Lifecycle { signal: AbortSignal; timeout: () => boolean; stop: () => v
 interface Handoff { calls: EmulatedToolCall[]; rejected?: string }
 const PUBLIC_QUERY = { aid: '497858', device_platform: 'web', web_platform: 'browser', samantha_web: '1' }
 const WORK_ACK_DRAIN_MS = 4500
+// Node turns larger setTimeout delays into one millisecond.
+const MAX_TIMER_MS = 2_147_483_647
+
+/** Keep preflight waits inside the caller lifecycle even if a probe ignores abort. */
+async function awaitProbe<T>(signal: AbortSignal, probe: () => Promise<T>): Promise<T> {
+  signal.throwIfAborted()
+  let abort!: () => void
+  try {
+    return await new Promise<T>((resolve, reject) => {
+      abort = () => reject(signal.reason)
+      signal.addEventListener('abort', abort, { once: true })
+      probe().then(resolve, reject)
+    })
+  } finally { signal.removeEventListener('abort', abort) }
+}
 const BRIDGE_PREPARE_TIMEOUT_MS = 90_000
 const BRIDGE_PREPARE_TIMEOUT_MESSAGE = '签名桥准备超时。本轮未发送聊天请求。请检查豆包客户端；若客户端正在运行但未开启调试端口，请先保存内容，再完全退出豆包后重试；或在确认框中点击「退出并重启（带调试端口）」。'
 /** Empty control polls wait 1–3 seconds; no fixed-frequency retry loop. */
@@ -286,8 +302,8 @@ export class DoubaoClient {
     this.generationLifecycle = options.generationLifecycle ? { ...options.generationLifecycle } : undefined
     if (!this.session.cookie?.trim() || !this.session.userAgent?.trim()) throw new DoubaoError('缺少豆包登录会话，请先完成浏览器登录。', 'MISSING_CREDENTIAL', 401)
     if (/[\r\n]/.test(this.session.cookie + this.session.userAgent + (this.session.secChUa ?? '') + (this.session.referer ?? ''))) throw new DoubaoError('会话请求头格式无效。', 'INVALID_CONFIG', 400)
-    if (!Number.isFinite(this.timeoutMs) || this.timeoutMs <= 0) throw new DoubaoError('超时时间无效。', 'INVALID_CONFIG', 400)
-    if (!Number.isFinite(this.bridgePrepareTimeoutMs) || this.bridgePrepareTimeoutMs <= 0) throw new DoubaoError('签名桥准备超时时间无效。', 'INVALID_CONFIG', 400)
+    if (!Number.isFinite(this.timeoutMs) || this.timeoutMs <= 0 || this.timeoutMs > MAX_TIMER_MS) throw new DoubaoError('超时时间无效。', 'INVALID_CONFIG', 400)
+    if (!Number.isFinite(this.bridgePrepareTimeoutMs) || this.bridgePrepareTimeoutMs <= 0 || this.bridgePrepareTimeoutMs > MAX_TIMER_MS) throw new DoubaoError('签名桥准备超时时间无效。', 'INVALID_CONFIG', 400)
     if (this.session.referer && this.session.referer !== 'chrome://doubao-chat/') {
       let referer: URL
       try { referer = new URL(this.session.referer) } catch { throw new DoubaoError('会话来源地址无效。', 'INVALID_CONFIG', 400) }
@@ -320,7 +336,11 @@ export class DoubaoClient {
     const unsubscribe = this.requestScheduler?.onBlocked(error => {
       if (error instanceof RequestSessionChangedError) controller.abort(error)
     })
-    const timer = setTimeout(() => { timedOut = true; controller.abort() }, ceiling)
+    const timer = setTimeout(() => {
+      if (controller.signal.aborted) return
+      timedOut = true
+      controller.abort()
+    }, ceiling)
     timer.unref?.()
     return { signal: controller.signal, timeout: () => timedOut, stop: () => { clearTimeout(timer); unsubscribe?.(); parent?.removeEventListener('abort', abort); controller.abort() } }
   }
@@ -331,11 +351,16 @@ export class DoubaoClient {
     return output.slice(0, 800)
   }
 
-  private cooldown(error: DoubaoError): DoubaoError {
+  private cooldown(error: DoubaoError, cooldown?: RequestCooldownError): DoubaoError {
     this.assertCurrent()
     if (error.status === 429 && !error.local) {
-      error.retryAfterMs ??= this.requestScheduler?.backoff().retryAfterMs
-      if (error.retryAfterMs !== undefined && this.blocked?.code === error.code && error.code !== 'RISK_CHALLENGE') this.blockedUntil ??= Date.now() + error.retryAfterMs
+      // HTTP 429 may already have started cooling when the headers arrived.
+      // Reading its error body must not extend this client's local deadline.
+      if (error.retryAfterMs === undefined) {
+        cooldown ??= this.requestScheduler?.backoff()
+        error.retryAfterMs = cooldown?.remainingMs
+      }
+      if (cooldown && this.blocked?.code === error.code && error.code !== 'RISK_CHALLENGE') this.blockedUntil ??= cooldown.deadline
     }
     return error
   }
@@ -357,8 +382,7 @@ export class DoubaoClient {
     this.blocked = new DoubaoError(`当前客户端已暂停后续请求。${risk.message}`, risk.code, risk.status, undefined, true)
     this.blockedUntil = undefined
     const error = new DoubaoError(risk.message, risk.code, risk.status, risk.upstreamCode)
-    error.retryAfterMs = cooldown?.retryAfterMs
-    this.cooldown(error)
+    this.cooldown(error, cooldown)
     if (risk.code === 'RISK_CHALLENGE') {
       this.requestScheduler?.pause(this.blocked)
     }
@@ -415,12 +439,12 @@ export class DoubaoClient {
   }
 
   /** Read only a small JSON error envelope; HTML and arbitrary upstream text stay private. */
-  private async errorEnvelope(response: Response): Promise<Record<string, unknown> | undefined> {
+  private async errorEnvelope(response: Response, signal: AbortSignal): Promise<Record<string, unknown> | undefined> {
     if (!/application\/(?:[a-z0-9.+-]*\+)?json(?:;|$)/i.test(response.headers.get('content-type') ?? '') || !response.body) return undefined
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 2000)
     timer.unref?.()
-    try { return record(JSON.parse(await readBoundedResponse(response, 16_384, controller.signal))) }
+    try { return record(JSON.parse(await readBoundedResponse(response, 16_384, AbortSignal.any([signal, controller.signal])))) }
     catch { return undefined }
     finally { clearTimeout(timer) }
   }
@@ -475,31 +499,23 @@ export class DoubaoClient {
   }
 
   private admitRequest(signal: AbortSignal): Promise<void> | undefined {
-    this.assertCurrent()
-    signal.throwIfAborted()
-    if (this.blockedUntil !== undefined && Date.now() >= this.blockedUntil) { this.blocked = undefined; this.blockedUntil = undefined }
-    if (this.blocked) throw this.blocked
+    this.assertRequestAdmission(signal)
     const scheduler = this.requestScheduler
     if (!scheduler) return
-    return (async () => {
-      try { await scheduler.acquire(signal); this.assertCurrent(); scheduler.assertAvailable() }
-      catch (error) {
-        if (error instanceof RequestSessionChangedError) throw new DoubaoError(error.message, 'ACCOUNT_CHANGED', 409, undefined, true)
-        if (error instanceof RequestCooldownError) throw new WorkCooldownError(error.retryAfterMs)
-        if (error instanceof DoubaoError) throw error
-        if (signal.aborted) signal.throwIfAborted()
-        throw new DoubaoError('该账号请求队列暂不可用，请稍后再试。', 'REQUEST_QUEUE_UNAVAILABLE', 503, undefined, true)
-      }
+    return scheduler.acquire(signal).catch(error => {
+      if (error instanceof RequestSessionChangedError) throw new DoubaoError(error.message, 'ACCOUNT_CHANGED', 409, undefined, true)
+      if (error instanceof RequestCooldownError) throw new WorkCooldownError(error.remainingMs)
+      if (error instanceof DoubaoError) throw error
       signal.throwIfAborted()
-      this.assertCurrent()
-      if (this.blocked) throw this.blocked
-    })()
+      throw new DoubaoError('该账号请求队列暂不可用，请稍后再试。', 'REQUEST_QUEUE_UNAVAILABLE', 503, undefined, true)
+    })
   }
 
   /** Signed storage requests share admission and cooldowns without borrowing session headers. */
   private async imageUploadRequest(input: Parameters<typeof globalThis.fetch>[0], init: RequestInit | undefined, signal: AbortSignal): Promise<Response> {
+    const version = this.requestScheduler?.cooldownVersion
     const admission = this.admitRequest(signal)
-    if (admission) await admission
+    if (admission) { await admission; this.assertRequestAdmission(signal, version) }
     let response: Response
     try { response = await this.fetcher(input, { ...init, redirect: 'error', signal }) }
     catch {
@@ -519,8 +535,9 @@ export class DoubaoClient {
   }
 
   private async request(path: string, body: unknown, signal: AbortSignal, onDispatch?: () => void, onResponse?: (response: Response) => void): Promise<Response> {
+    const version = this.requestScheduler?.cooldownVersion
     const admission = this.admitRequest(signal)
-    if (admission) await admission
+    if (admission) { await admission; this.assertRequestAdmission(signal, version) }
     let response: Response
     if (this.requestForTests) {
       // Only explicitly injected offline fixtures can exercise the wire protocol.
@@ -544,7 +561,7 @@ export class DoubaoClient {
       // Freeze queued work as soon as HTTP 429 headers arrive, even if its body stalls.
       const cooldown = this.responseCooldowns.get(response) ?? (response.status === 429 ? this.requestScheduler?.backoff() : undefined)
       try {
-        const envelope = response.status === 403 || response.status === 429 ? await this.errorEnvelope(response) : undefined
+        const envelope = response.status === 403 || response.status === 429 ? await this.errorEnvelope(response, signal) : undefined
         const upstreamCode = number(envelope?.code ?? envelope?.error_code ?? envelope?.status_code)
         const risk = classifyDoubaoRisk(envelope, upstreamCode)
         if (risk) throw this.risk(envelope, upstreamCode, cooldown)
@@ -564,7 +581,7 @@ export class DoubaoClient {
         const code = response.status === 401 || response.status === 403 ? 'AUTH' : response.status === 429 ? 'RATE_LIMITED' : response.status >= 500 ? 'SERVER' : 'INVALID_REQUEST'
         throw new DoubaoError(`豆包请求失败（HTTP ${response.status}）。${code === 'AUTH' ? '请重新登录。' : ''}`, code, response.status)
       } catch (error) {
-        if (cooldown && error instanceof DoubaoError) error.retryAfterMs = cooldown.retryAfterMs
+        if (cooldown && error instanceof DoubaoError) error.retryAfterMs = cooldown.remainingMs
         throw error
       }
     }
@@ -616,17 +633,11 @@ export class DoubaoClient {
     this.assertCurrent()
     const life = this.lifecycle(parent, this.bridgePrepareTimeoutMs)
     const { signal } = life
-    let onAbort: (() => void) | undefined
+    const version = this.requestScheduler?.cooldownVersion
     try {
-      signal.throwIfAborted()
-      // Reject even when an injected or stalled transport ignores cancellation.
-      const ready = await new Promise<boolean>((resolve, reject) => {
-        onAbort = (): void => reject(signal.reason)
-        signal.addEventListener('abort', onAbort, { once: true })
-        this.bridgeTransport!.ensure(this.bridgePort, { autoRestartRunning: this.autoRestartRunning, interactive: true, signal }).then(resolve, reject)
-      })
-      signal.throwIfAborted()
-      this.assertCurrent()
+      this.assertRequestAdmission(signal, version)
+      const ready = await awaitProbe(signal, () => this.bridgeTransport!.ensure(this.bridgePort, { autoRestartRunning: this.autoRestartRunning, interactive: true, signal }))
+      this.assertRequestAdmission(signal, version)
       if (!ready) throw await this.bridgeUnavailable(signal)
     } catch (error) {
       this.assertCurrent()
@@ -634,10 +645,9 @@ export class DoubaoClient {
       if (life.timeout()) throw new DoubaoError(BRIDGE_PREPARE_TIMEOUT_MESSAGE, 'BRIDGE_RESTART_REQUIRED', 409, undefined, true)
       signal.throwIfAborted()
       if (error instanceof BridgeStartupError) throw new DoubaoError(error.message, error.code, 409, undefined, true)
-      if (error instanceof BridgeUnavailableError) throw error
+      if (error instanceof DoubaoError) throw error
       throw new DoubaoError('豆包签名桥准备失败，请检查官方客户端后重试。本轮未发送直连请求。', 'BRIDGE_UNAVAILABLE', 503, undefined, true)
     } finally {
-      if (onAbort) signal.removeEventListener('abort', onAbort)
       life.stop()
     }
   }
@@ -653,35 +663,27 @@ export class DoubaoClient {
     this.assertCurrent()
     signal.throwIfAborted()
     if (!this.canProbeBridge) return new BridgeUnavailableError(undefined)
-    let onAbort: (() => void) | undefined
-    try {
-      // Keep diagnosis inside the caller's lifecycle, even if an injected probe
-      // ignores its signal or never settles. Diagnostic failure stays secondary.
-      const bridgeState = await new Promise<BridgeDiagnosis | undefined>((resolve, reject) => {
-        onAbort = (): void => reject(signal.reason)
-        signal.addEventListener('abort', onAbort, { once: true })
-        Promise.resolve().then(() => this.bridgeDiagnosis
-          ? this.bridgeDiagnosis(signal)
-          : diagnoseBridge(this.bridgePort, process.platform, process.env, { signal })).then(resolve, () => resolve(undefined))
-      })
-      this.assertCurrent()
-      signal.throwIfAborted()
-      return new BridgeUnavailableError(bridgeState)
-    } finally {
-      if (onAbort) signal.removeEventListener('abort', onAbort)
-    }
+    // Diagnostic failure stays secondary to the unavailable bridge.
+    const bridgeState = await awaitProbe(signal, () => this.bridgeDiagnosis
+      ? this.bridgeDiagnosis(signal)
+      : diagnoseBridge(this.bridgePort, process.platform, process.env, { signal })).catch(() => undefined)
+    this.assertCurrent()
+    signal.throwIfAborted()
+    return new BridgeUnavailableError(bridgeState)
   }
 
-  private assertBridgeAdmission(signal: AbortSignal, bypassBlocked: boolean): void {
+  private assertRequestAdmission(signal: AbortSignal, version?: number, bypassBlocked = false): void {
     this.assertCurrent()
     signal.throwIfAborted()
     if (bypassBlocked) return
+    if (this.blockedUntil !== undefined && performance.now() >= this.blockedUntil) { this.blocked = undefined; this.blockedUntil = undefined }
     if (this.blocked) throw this.blocked
     try { this.requestScheduler?.assertAvailable() }
     catch (error) {
       if (error instanceof RequestCooldownError) throw new WorkCooldownError(error.retryAfterMs)
       throw error
     }
+    if (version !== undefined && version !== this.requestScheduler?.cooldownVersion) throw new WorkCooldownError(0)
   }
 
   private bridgeFailure(error: unknown): DoubaoError {
@@ -693,18 +695,19 @@ export class DoubaoClient {
 
   private async signedRequest(path: string, body: unknown, signal: AbortSignal, onDispatch?: () => void, bypassBlocked = false): Promise<Response> {
     this.assertSignerEnabled()
-    this.assertBridgeAdmission(signal, bypassBlocked)
+    const version = this.requestScheduler?.cooldownVersion
+    this.assertRequestAdmission(signal, version, bypassBlocked)
     if (!parseUserId(this.identity?.userId)) throw new DoubaoError('当前账号缺少可核验的用户身份，请通过浏览器重新登录。本轮未发送业务请求或直连请求。', 'BRIDGE_IDENTITY_UNCONFIRMED', 409, undefined, true)
     // Background queries only attach to an existing signer.
-    const ready = await this.bridgeTransport!.available(this.bridgePort).catch(() => false)
-    this.assertBridgeAdmission(signal, bypassBlocked)
+    const ready = await awaitProbe(signal, () => this.bridgeTransport!.available(this.bridgePort, signal)).catch(() => false)
+    this.assertRequestAdmission(signal, version, bypassBlocked)
     if (!ready) throw await this.bridgeUnavailable(signal)
     const identityResponse = await this.verifyBridgeIdentity(signal)
-    this.assertBridgeAdmission(signal, bypassBlocked)
+    this.assertRequestAdmission(signal, version, bypassBlocked)
     if (path === PATHS.identity) return identityResponse
     let dispatchError: unknown
     const beginDispatch = (): void => {
-      try { onDispatch?.() }
+      try { this.assertRequestAdmission(signal, version, bypassBlocked); onDispatch?.() }
       catch (error) { dispatchError = error; throw error }
     }
     try { return await this.requestViaBridge(path, body, signal, beginDispatch) }
@@ -784,6 +787,9 @@ export class DoubaoClient {
       if (uniqueKey) this.bridgeChatKeys.set(response, uniqueKey)
       return response
     }
+    // JSON calls enter the transport here. ACK idle drain starts only after
+    // both the account queue and bridge setup have finished.
+    onDispatch?.()
     const result = await transport.json(url.toString(), JSON.stringify(body), this.bridgePort, signal, path.startsWith('/im/') ? 'im' : 'json', this.identity!.userId)
     this.assertCurrent()
     signal.throwIfAborted()
@@ -974,12 +980,12 @@ export class DoubaoClient {
 
   private async readonly<T>(callback: (signal: AbortSignal) => Promise<T>, parent?: AbortSignal): Promise<T> {
     const life = this.lifecycle(parent, Math.min(this.timeoutMs, 20_000))
-    try { const result = await callback(life.signal); this.assertCurrent(); return result }
+    try { const result = await callback(life.signal); this.assertCurrent(); life.signal.throwIfAborted(); return result }
     catch (error) { throw this.failure(error, life) }
     finally { life.stop() }
   }
 
-  async getIdentity(): Promise<SessionIdentity> {
+  async getIdentity(parent?: AbortSignal): Promise<SessionIdentity> {
     return this.readonly(async signal => {
       const payload = await this.json(PATHS.identity, undefined, signal)
       const data = record(payload.data)
@@ -988,7 +994,7 @@ export class DoubaoClient {
       if (!nickname && !userId) throw new DoubaoError('豆包未认可当前登录会话，请重新登录。', 'AUTH', 401)
       const avatar = string(data?.avatar_url ?? data?.avatar)
       return { ...(nickname ? { nickname } : {}), ...(userId ? { userId } : {}), ...(avatar?.startsWith('https://') ? { avatarUrl: avatar } : {}) }
-    })
+    }, parent)
   }
 
   /**
@@ -1092,10 +1098,10 @@ export class DoubaoClient {
     const idleSignal = AbortSignal.any([signal, idleStop])
     const drained = (error: unknown): boolean => idleStop.aborted && !signal.aborted && error instanceof Error && error.name === 'AbortError'
     let seq = 0
-    let afterEnd = 0
+    let idlePollsAfterEnd = 0
     while (!signal.aborted) {
       if (idleStop.aborted) return
-      if (done() && afterEnd++ >= 3) return
+      if (done() && idlePollsAfterEnd++ >= 3) return
       const msgId = `${uniqueKey}:${deviceId}:${aid}:message:${seq}`
       onAckQueue(true)
       let ack: Record<string, unknown>
@@ -1111,6 +1117,8 @@ export class DoubaoClient {
       const call = record(body?.cmd_call)
       if (call) {
         signal.throwIfAborted()
+        // Each completed command gets a fresh window for the next one.
+        idlePollsAfterEnd = 0
         diagnostics.nativeCommands += 1
         onCommand(true)
         onProgress?.()
@@ -1164,15 +1172,31 @@ export class DoubaoClient {
     if (requestMode !== 'chat' && requestMode !== 'task') throw new DoubaoError('工作请求协议无效。', 'INVALID_CONFIG', 422)
     if (options.images?.length && !options.model.images) throw new DoubaoError('当前模型不支持图片输入，请选择支持图片的模型。', 'UNSUPPORTED_IMAGE', 400)
     try { validateWorkImages(options.images ?? []) } catch (error) { if (error instanceof ImageInputError) throw new DoubaoError(error.message, error.code, error.status); throw error }
+    let contentType: string | undefined
+    const frameEvents: string[] = []
+    const withRiskDiagnostics = (failure: unknown): unknown => {
+      if (!(failure instanceof DoubaoError) || !['RISK_CHALLENGE', 'REQUEST_RATE_LIMITED', 'REQUEST_RESTRICTED'].includes(failure.code)) return failure
+      const effort = options.reasoningEffort ?? options.model.defaultReasoningEffort ?? options.model.reasoningLevels?.at(-1)?.id ?? '5'
+      return new WorkRiskDiagnosticError(failure, {
+        kind: options.requestKind ?? 'direct',
+        requestMode,
+        promptBytes: Buffer.byteLength(prompt, 'utf8'),
+        toolCount: options.declaredTools?.length ?? 0,
+        effort: /^[a-z0-9._-]{1,32}$/i.test(effort) ? effort : 'other',
+        continued: Boolean(options.conversation),
+        clearContext: options.clearContext === true,
+        riskSource: failure.local ? 'local-block' : 'upstream',
+        ...(contentType === undefined ? {} : { contentType, frameEvents }),
+      })
+    }
     // Human interaction and client startup must not consume the generation budget.
-    await this.prepareBridge(options.signal)
+    try { await this.prepareBridge(options.signal) }
+    catch (error) { throw withRiskDiagnostics(error) }
     const life = this.lifecycle(options.signal)
     const idleStop = new AbortController()
     let drainTimer: ReturnType<typeof setTimeout> | undefined
     let phase: WorkStreamPhase = 'request'
     const diagnostics: WorkStreamDiagnostics = { receivedBytes: 0, frameCount: 0, recognizedFrames: 0, ackPolls: 0, nativeCommands: 0 }
-    let contentType: string | undefined
-    const frameEvents: string[] = []
     let progressObserved = false
     let commandActive = false
     let ackQueued = false
@@ -1378,6 +1402,9 @@ export class DoubaoClient {
           throw error
         }
         for (const frame of frames) {
+          // A consumer can cancel or time out while suspended at any yield,
+          // including when the next frame is already in this same byte chunk.
+          life.signal.throwIfAborted()
           diagnostics.frameCount += 1
           if (WORK_FRAME_EVENTS.has(frame.event ?? '')) diagnostics.recognizedFrames += 1
           if (frameEvents.length < 16) frameEvents.push(diagnosticEvent(frame.event))
@@ -1423,22 +1450,7 @@ export class DoubaoClient {
       if (life.timeout() || (error instanceof DoubaoError && error.code === 'TIMEOUT')) {
         throw new WorkTimeoutError(commandActive ? 'handoff' : phase, diagnostics)
       }
-      const failure = this.failure(error, life)
-      if (failure instanceof DoubaoError && ['RISK_CHALLENGE', 'REQUEST_RATE_LIMITED', 'REQUEST_RESTRICTED'].includes(failure.code)) {
-        const effort = options.reasoningEffort ?? options.model.defaultReasoningEffort ?? options.model.reasoningLevels?.at(-1)?.id ?? '5'
-        throw new WorkRiskDiagnosticError(failure, {
-          kind: options.requestKind ?? 'direct',
-          requestMode,
-          promptBytes: Buffer.byteLength(prompt, 'utf8'),
-          toolCount: options.declaredTools?.length ?? 0,
-          effort: /^[a-z0-9._-]{1,32}$/i.test(effort) ? effort : 'other',
-          continued: Boolean(options.conversation),
-          clearContext: options.clearContext === true,
-          riskSource: failure.local ? 'local-block' : 'upstream',
-          ...(contentType === undefined ? {} : { contentType, frameEvents }),
-        })
-      }
-      throw failure
+      throw withRiskDiagnostics(this.failure(error, life))
     }
     finally {
       // This also runs when the consumer returns early without aborting its signal.
