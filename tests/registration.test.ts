@@ -23,6 +23,12 @@ type HostPeer = NonNullable<Parameters<RegisteredRoute['handler']>[2]>
 type Admission = ReturnType<WebContext['connection']['admit']>
 type Rejection = Extract<Admission, { rejection: unknown }>['rejection']
 
+async function collect(stream: AsyncIterable<HostChunk>): Promise<HostChunk[]> {
+  const chunks: HostChunk[] = []
+  for await (const chunk of stream) chunks.push(chunk)
+  return chunks
+}
+
 function fixture(entryId?: string, connectionAvailable = true) {
   const home = mkdtempSync(join(tmpdir(), 'doubao-registration-'))
   const previous = process.env.DOUBAO_DOCK_HOME
@@ -222,9 +228,67 @@ test('an account removed during generation keeps its observer and local cursors 
     assert.equal(saved.get('shared', f.removed), undefined)
     assert.equal(saved.get('new', f.removed), undefined)
     assert.equal(saved.get('shared', f.kept)?.conversationId, 'kept-thread')
+    assert.equal(saved.getActiveAccountId('new'), f.removed.id, 'a late ACK must retain the removed local account as this session’s history owner')
     f.scheduler.pause(new DoubaoError('late', 'RISK_CHALLENGE', 429))
     assert.equal(new DockStore(f.home).requestBarrier(f.removed)?.code, 'GENERATION_UNCONFIRMED')
   } finally { await iterator?.return?.(); stream.mockRestore(); vi.unstubAllEnvs(); f.dispose() }
+})
+
+test('removing a session history owner still requires transfer approval before sending it to the retained account', async () => {
+  const f = removalFixture()
+  vi.stubEnv('DOUBAO_DOCK_DESKTOP_IDENTITY', '0')
+  const model: ModelConfig = { id: 'offline-transfer', modelItemKey: '9', name: 'Offline', mode: 'work', source: 'manual', enabled: true,
+    contextWindow: 128000, maxTokens: 8192, images: false, reasoning: false, tools: false, thinking: 'disabled' }
+  const requests: Array<{ prompt: string; conversation?: { conversationId: string } }> = []
+  const stream = vi.spyOn(DoubaoClient.prototype, 'streamWorkChat').mockImplementation(async function* (prompt, options) {
+    requests.push({ prompt, ...(options.conversation ? { conversation: structuredClone(options.conversation) } : {}) })
+    yield { conversation: { conversationId: 'fresh-retained-account-thread', requestMode: 'chat' } }
+    yield { text: 'offline answer' }
+    yield { done: true }
+  })
+  try {
+    // The retained account has an older cursor. The removed account is made the
+    // newest owner, then its removal must preserve that owner without its cursor.
+    f.conversations.set('shared', f.kept, { conversationId: 'older-kept-thread', requestMode: 'chat' })
+    f.conversations.set('shared', f.removed, { conversationId: 'removed-owner-thread', requestMode: 'chat' })
+    f.store.mutate(state => { state.models = [model] })
+    f.activate()
+    await f.request('/accounts/remove', { id: f.removed.id })
+
+    const afterRemoval = new FileConversationStore(f.home)
+    assert.equal(afterRemoval.getActiveAccountId('shared'), f.removed.id)
+    assert.equal(afterRemoval.get('shared', f.removed), undefined)
+    assert.equal(afterRemoval.get('shared', f.kept)?.conversationId, 'older-kept-thread')
+
+    const state = JSON.parse((await f.rawRequest('/state', {}, 'GET')).body) as Record<string, unknown>
+    assert.equal(state.activeAccountId, f.kept.id)
+    assert.equal((state.accounts as Array<{ id: string }>).some(account => account.id === f.removed.id), false)
+
+    const adapter = f.adapters[0]?.adapter as { stream(options: GenerateOptions): AsyncIterable<HostChunk> }
+    const messages: NonNullable<GenerateOptions['messages']> = [
+      { role: 'user', content: 'private history from the removed account' },
+      { role: 'assistant', content: [{ type: 'text', text: 'earlier answer' }] },
+      { role: 'user', content: 'continue under the retained account' },
+    ]
+    const blocked = await collect(adapter.stream({ sessionId: 'shared', model: model.id, messages }))
+    const failure = blocked.at(-1)
+    assert.ok(failure?.type === 'finish' && failure.reason.failure?.code === 'HISTORY_TRANSFER_REQUIRED')
+    assert.equal(requests.length, 0, 'the retained account receives no request before approval')
+
+    const pending = (JSON.parse((await f.rawRequest('/state', {}, 'GET')).body) as { historyTransfers: Array<{ id: string; fromAccountId: string; toAccountId: string }> }).historyTransfers
+    assert.equal(pending.length, 1)
+    assert.equal(pending[0]?.fromAccountId, f.removed.id, 'the confirmation identifies the original local owner even though it is absent from settings')
+    assert.equal(pending[0]?.toAccountId, f.kept.id)
+    await f.request('/conversations/transfer', { id: pending[0]!.id, allow: true })
+
+    const retried = await collect(adapter.stream({ sessionId: 'shared', model: model.id, messages }))
+    assert.equal(retried.at(-1)?.type, 'finish')
+    assert.equal(requests.length, 1)
+    assert.equal(requests[0]?.conversation, undefined, 'approval starts a new target-account thread instead of resuming its older cursor')
+    assert.match(requests[0]!.prompt, /private history from the removed account/)
+    assert.match(requests[0]!.prompt, /continue under the retained account/)
+    assert.equal(new FileConversationStore(f.home).getActiveAccountId('shared'), f.kept.id)
+  } finally { stream.mockRestore(); vi.unstubAllEnvs(); f.dispose() }
 })
 
 test('a failed removal keeps local cursors and a failed cleanup cannot undo a committed removal', async () => {

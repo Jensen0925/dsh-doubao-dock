@@ -6,7 +6,9 @@
 import { randomUUID } from 'node:crypto'
 import { appendFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
+import { crc32, deflateSync } from 'node:zlib'
 import { dirname, join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { parseUserId } from '../identity.js'
 import { readBoundedResponse } from '../response.js'
 import type { WorkConversation } from '../conversations.js'
@@ -17,7 +19,7 @@ import type { DoubaoSessionSecret, ModelConfig, QuotaSummary, SessionIdentity } 
 import { blockState, buildWorkBody, collectImages, collectText, DAILY_CHECKIN_GROUP, DEFAULT_BOT_ID, DOUBAO_ORIGIN, DoubaoFrameParser, FrameSizeError, number, parseCheckinResult, parseDailyCheckin, parseModels, parseQuota, PATHS, record, string, type CheckinResult, type DailyCheckinTask, type DoubaoFrame, type DoubaoImage, type WorkRequestMode } from './protocol.js'
 import { taskWorkspaceOperationsToDshCalls, type EmulatedToolCall, type InboundTool } from './tools.js'
 import { findDesktopIdentity, type DesktopIdentity } from './desktop-identity.js'
-import { BridgeBufferOverflowError, BridgeIdentityError, BridgeStartupError, BridgeTimeoutError, DEFAULT_BRIDGE_PORT, describeBridgeState, diagnoseBridge, liveBridge, type BridgeDiagnosis, type BridgeTransport } from './bridge.js'
+import { BRIDGE_ACCOUNT_MISMATCH_MESSAGE, BridgeBufferOverflowError, BridgeIdentityError, BridgeStartupError, BridgeTimeoutError, DEFAULT_BRIDGE_PORT, describeBridgeState, diagnoseBridge, liveBridge, type BridgeDiagnosis, type BridgeTransport } from './bridge.js'
 import { ImageInputError, uploadWorkImages, validateWorkImages, type WorkInputImage } from './image-input.js'
 import { parseCreatedProject, parseProjectPage, type DoubaoProjectSummary } from './project.js'
 export type { WorkInputImage } from './image-input.js'
@@ -168,6 +170,52 @@ export interface WorkChatOptions {
   /** Internal replay barrier: upstream accepted the task or began a local command. */
   onProgress?: () => void
 }
+export type ModelTestCapability = 'text' | 'image-input' | 'reasoning' | 'image-generation'
+export interface ModelTestResult {
+  capability: ModelTestCapability
+  latencyMs: number
+  reasoningVisible?: boolean
+  images?: Array<{ url: string; width?: number; height?: number }>
+}
+
+function redSamplePng(): Uint8Array {
+  const chunk = (name: string, data: Uint8Array): Buffer => {
+    const type = Buffer.from(name), result = Buffer.alloc(12 + data.byteLength)
+    result.writeUInt32BE(data.byteLength, 0); type.copy(result, 4); Buffer.from(data).copy(result, 8)
+    result.writeUInt32BE(crc32(result.subarray(4, 8 + data.byteLength)), 8 + data.byteLength)
+    return result
+  }
+  const width = 32, height = 32, pixels = Buffer.alloc(height * (1 + width * 3))
+  for (let row = 0; row < height; row++) {
+    const start = row * (1 + width * 3)
+    pixels[start] = 0
+    for (let column = 0; column < width; column++) {
+      const pixel = start + 1 + column * 3
+      pixels[pixel] = 0xf0; pixels[pixel + 1] = 0x10; pixels[pixel + 2] = 0x10
+    }
+  }
+  const header = Buffer.alloc(13)
+  header.writeUInt32BE(width, 0); header.writeUInt32BE(height, 4); header[8] = 8; header[9] = 2
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk('IHDR', header), chunk('IDAT', deflateSync(pixels)), chunk('IEND', Buffer.alloc(0))])
+}
+
+export function modelTestImages(images: readonly DoubaoImage[] = []): DoubaoImage[] {
+  const previews: DoubaoImage[] = []
+  for (const image of images) {
+    if (typeof image?.url !== 'string' || image.url.length > 8192 || previews.some(item => item.url === image.url)) continue
+    let url: URL
+    try { url = new URL(image.url) } catch { continue }
+    if (url.protocol !== 'https:' || url.port || url.username || url.password || url.pathname === '/') continue
+    if (!/(?:^|\.)(?:byteimg\.com|bytedance\.com|bytedancevod\.com|bytecdn\.cn|volces\.com|doubao\.com)$/.test(url.hostname)) continue
+    const { width, height } = image
+    previews.push({ url: image.url,
+      ...(width && Number.isSafeInteger(width) && width > 0 ? { width } : {}),
+      ...(height && Number.isSafeInteger(height) && height > 0 ? { height } : {}),
+    })
+    if (previews.length === 4) break
+  }
+  return previews
+}
 export interface WorkStreamEvent {
   text?: string
   reasoning?: string
@@ -190,7 +238,7 @@ export interface WorkGenerationLifecycle {
 export interface DoubaoClientOptions {
   session: DoubaoSessionSecret
   accountId?: string
-  /** Used only to confirm that the official client is signed in to the same account before borrowing its signer. */
+  /** Expected signer identity and verified profile for explicit desktop selection. */
   identity?: SessionIdentity
   /** Object-storage uploads only; account APIs always use the signer. */
   fetch?: typeof globalThis.fetch
@@ -821,7 +869,7 @@ export class DoubaoClient {
         return new Response(result.text, { status: result.status, headers: { 'content-type': 'application/json' } })
       }
       throw new DoubaoError(valid && expected && actual !== expected
-        ? '官方客户端当前登录的账号与插件所选账号不一致，请在官方客户端切换到所选账号后重试。本轮未发送业务请求或直连请求。'
+        ? BRIDGE_ACCOUNT_MISMATCH_MESSAGE
         : '无法核验官方客户端的登录账号，请检查登录状态后重试。本轮未发送业务请求或直连请求。',
       valid && expected && actual !== expected ? 'BRIDGE_ACCOUNT_MISMATCH' : 'BRIDGE_IDENTITY_UNCONFIRMED', 409, undefined, true)
     } catch (error) {
@@ -985,6 +1033,57 @@ export class DoubaoClient {
     finally { life.stop() }
   }
 
+  /** Explicit manual activation only. Never called by requests or background checks. */
+  async syncDesktopAccount(parent: AbortSignal, checkSelection: () => void): Promise<void> {
+    const transport = this.bridgeTransport
+    const userId = this.identity?.userId
+    if (!userId || !userId.trim() || userId.length > 200 || /[\u0000-\u001f\u007f]/.test(userId))
+      throw new DoubaoError('所选账号缺少已验证身份，请重新登录。', 'BRIDGE_IDENTITY_UNCONFIRMED', 409, undefined, true)
+    if (!transport?.switchAccount || this.requestForTests)
+      throw new DoubaoError('无法使用客户端账号菜单。', 'DESKTOP_MENU_UNAVAILABLE', 409, undefined, true)
+    await this.prepareBridge(parent)
+    const version = this.requestScheduler?.cooldownVersion
+    await this.readonly(async signal => {
+      const check = () => { checkSelection(); this.assertRequestAdmission(signal, version) }
+      const verify = async () => {
+        const profile = await awaitProbe(signal, () => this.getIdentity(signal))
+        check()
+        if (profile.userId !== userId) throw this.bridgeFailure(new BridgeIdentityError('BRIDGE_IDENTITY_UNCONFIRMED'))
+      }
+      check()
+      try {
+        await verify()
+        return
+      } catch (error) {
+        if (!(error instanceof DoubaoError) || error.code !== 'BRIDGE_ACCOUNT_MISMATCH') throw error
+      }
+      check()
+      const target = { userId, nickname: this.identity?.nickname, avatarUrl: this.identity?.avatarUrl }
+      const result = await awaitProbe(signal, () => transport.switchAccount!(target, this.bridgePort, signal))
+        .catch(() => { signal.throwIfAborted(); return 'unavailable' as const })
+      check()
+      if (result !== 'selected' && result !== 'uncertain') {
+        const code = result === 'not-found' ? 'DESKTOP_ACCOUNT_NOT_FOUND' : result === 'ambiguous' ? 'DESKTOP_ACCOUNT_AMBIGUOUS' : 'DESKTOP_MENU_UNAVAILABLE'
+        throw new DoubaoError('无法在豆包中选择目标账号。', code, 409, undefined, true)
+      }
+      // The renderer can reload. Reconnect through the normal identity-only
+      // path, retaining rate limits. Never repeat the click or a business call.
+      for (const wait of [500, 1200, 2400]) {
+        await delay(wait, undefined, { signal })
+        check()
+        try {
+          await verify()
+          return
+        } catch (error) {
+          if (!(error instanceof DoubaoError)) throw error
+          if (error.code === 'BRIDGE_IDENTITY_UNCONFIRMED') break
+          if (!['BRIDGE_ACCOUNT_MISMATCH', 'BRIDGE_UNAVAILABLE'].includes(error.code)) throw error
+        }
+      }
+      throw new DoubaoError('尚未确认客户端切换完成。', 'DESKTOP_SWITCH_UNCONFIRMED', 409, undefined, true)
+    }, parent)
+  }
+
   async getIdentity(parent?: AbortSignal): Promise<SessionIdentity> {
     return this.readonly(async signal => {
       const payload = await this.json(PATHS.identity, undefined, signal)
@@ -1058,13 +1157,51 @@ export class DoubaoClient {
     finally { life.stop() }
   }
 
-  /** This intentionally makes one real, billable work-mode generation. */
-  async testModel(model: ModelConfig, signal?: AbortSignal): Promise<{ latencyMs: number }> {
+  /** Sends one explicit, real work-mode capability probe. Some probes consume work quota. */
+  async testModel(model: ModelConfig, signal?: AbortSignal, capability: ModelTestCapability = 'text'): Promise<ModelTestResult> {
+    if (!['text', 'image-input', 'reasoning', 'image-generation'].includes(capability)) throw new DoubaoError('未知模型测试类型。', 'INVALID_TEST_CAPABILITY', 400, undefined, true)
+    if (capability === 'image-generation' && model.id !== 'image-gen') throw new DoubaoError('图片生成测试仅支持 Seedream 生图入口。', 'INVALID_TEST_CAPABILITY', 400, undefined, true)
+    if (capability === 'image-input' && (model.id === 'image-gen' || !model.images)) throw new DoubaoError('请先为支持图片输入的模型开启图片输入配置。', 'INVALID_TEST_CAPABILITY', 400, undefined, true)
+    if (capability === 'reasoning' && !model.reasoning) throw new DoubaoError('模型目录未标记支持思考能力。', 'INVALID_TEST_CAPABILITY', 400, undefined, true)
     const start = performance.now()
     signal?.throwIfAborted()
-    for await (const _event of this.streamWorkChat('请仅回复 OK。不要创建文件或调用本地命令。', { model, requestKind: 'model-test', requestMode: 'chat', signal })) { /* Consume and validate terminal event. */ }
+    if (model.id === 'image-gen' && capability !== 'image-generation') throw new DoubaoError('请单独选择试生成图片。', 'INVALID_TEST_CAPABILITY', 400, undefined, true)
+    // Use menu order just like buildWorkBody. Provider level identifiers can be non-monotonic.
+    const effort = model.reasoningLevels?.at(-1)?.id ?? '5'
+    const testModel = capability === 'reasoning' ? { ...model, thinking: 'enabled' as const, defaultReasoningEffort: effort } : model
+    const prompt = capability === 'image-generation'
+      ? '生成一张简洁的蓝色几何图形图片，不要在图片中添加文字。'
+      : capability === 'image-input'
+        ? '请识别我提供的图片。只回复图片中占主体颜色的名称，不要解释。'
+        : capability === 'reasoning'
+          ? '请启用思考模式，计算 37 × 48，只给出最终数字。'
+          : '请仅回复 OK。不要创建文件或调用本地命令。'
+    let answer = '', reasoningVisible = false, textVisible = false
+    let images: DoubaoImage[] = []
+    const sample = capability === 'image-input' ? [{ data: redSamplePng(), mediaType: 'image/png', name: 'sample.png', width: 32, height: 32 }] : []
+    for await (const event of this.streamWorkChat(prompt, {
+      model: testModel,
+      ...(capability === 'reasoning' ? { reasoningEffort: effort } : {}),
+      ...(sample.length ? { images: sample } : {}),
+      ...(capability === 'image-generation' ? { skill: 'imageGen' as const } : {}),
+      requestKind: 'model-test', requestMode: 'chat', signal,
+    })) {
+      textVisible ||= Boolean(event.text?.trim())
+      reasoningVisible ||= Boolean(event.reasoning?.trim())
+      if (capability === 'image-input' && event.text) answer = (answer + event.text).slice(0, 128)
+      // Image events contain the complete updated list, including preview upgrades.
+      if (capability === 'image-generation' && event.images) images = modelTestImages(event.images)
+    }
     signal?.throwIfAborted()
-    return { latencyMs: Math.round(performance.now() - start) }
+    if (capability === 'image-input' && !/^(?:红(?:色)?|red)[。.!！]?$/i.test(answer.trim())) throw new DoubaoError('已发送红色测试图片，但模型未能确认其主体颜色为红色。', 'IMAGE_INPUT_UNCONFIRMED', 502)
+    if ((capability === 'text' || capability === 'reasoning') && !textVisible) throw new DoubaoError('测试未收到文本回复。', 'TEXT_OUTPUT_UNCONFIRMED', 502)
+    if (capability === 'image-generation' && !images.length) throw new DoubaoError('豆包未返回可用的生成图片，生图测试未通过。', 'IMAGE_OUTPUT_UNCONFIRMED', 502)
+    return {
+      capability,
+      latencyMs: Math.round(performance.now() - start),
+      ...(capability === 'reasoning' ? { reasoningVisible } : {}),
+      ...(capability === 'image-generation' ? { images } : {}),
+    }
   }
 
   /** Only private bookkeeping under .sessions is ever written by this plugin. */

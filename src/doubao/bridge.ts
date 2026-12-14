@@ -18,6 +18,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { posix, win32 } from 'node:path'
 import { PATHS, record } from './protocol.js'
 import { readBoundedResponse } from '../response.js'
+import { accountMenuProgram, type DesktopAccountSelection, type DesktopAccountTarget } from './account-menu.js'
 
 export const DEFAULT_BRIDGE_PORT = 9222
 /** A human confirmation must not consume the whole generation deadline. */
@@ -47,12 +48,13 @@ export interface BridgeResponseMetadata { status: number; contentType: string }
 /** Fixed page-request header profiles; session headers are never forwarded. */
 export type BridgeJsonProtocol = 'json' | 'im'
 export type BridgeIdentityErrorCode = 'BRIDGE_ACCOUNT_MISMATCH' | 'BRIDGE_IDENTITY_UNCONFIRMED'
+export const BRIDGE_ACCOUNT_MISMATCH_MESSAGE = '官方客户端与插件所选账号不一致。请在账号页点击「同步到豆包」，或在豆包里手动切换后重试。本轮未发送业务请求或直连请求。'
 
 /** Fixed diagnostics only: page identities and response bodies never cross this boundary. */
 export class BridgeIdentityError extends Error {
   constructor(readonly code: BridgeIdentityErrorCode) {
     super(code === 'BRIDGE_ACCOUNT_MISMATCH'
-      ? '官方页面当前账号与所选账号不一致，本轮未发送业务请求。'
+      ? BRIDGE_ACCOUNT_MISMATCH_MESSAGE
       : '无法核验实际代发页面的登录账号，本轮未发送业务请求。')
     this.name = 'BridgeIdentityError'
   }
@@ -65,6 +67,8 @@ function identityErrorCode(value: unknown): BridgeIdentityErrorCode | undefined 
 export interface BridgeTransport {
   available(port: number, signal?: AbortSignal): Promise<boolean>
   ensure(port: number, options?: BridgeEnsureOptions): Promise<boolean>
+  /** Only for a foreground activation. A click does not establish the signer's identity. */
+  switchAccount?(target: DesktopAccountTarget, port: number, signal: AbortSignal): Promise<DesktopAccountSelection>
   /** Runs synchronously after page credentials are verified and immediately before the business fetch is released. */
   stream(url: string, body: string, port: number, signal?: AbortSignal, onResponse?: (response: BridgeResponseMetadata) => void, expectedUserId?: string, onDispatch?: () => void): AsyncIterable<string>
   json(url: string, body: string | undefined, port: number, signal?: AbortSignal, protocol?: BridgeJsonProtocol, expectedUserId?: string): Promise<BridgeJsonResult>
@@ -695,7 +699,7 @@ class Cdp {
   close(): void { try { this.socket.close() } catch { /* already gone */ } finally { this.release?.() } }
 }
 
-async function connect(port: number, signal?: AbortSignal, exclusive = false): Promise<Cdp | undefined> {
+async function connect(port: number, signal?: AbortSignal, exclusive: boolean | 'account-menu' = false): Promise<Cdp | undefined> {
   signal?.throwIfAborted()
   const release = exclusive ? await acquireSignerLease(port, signal) : undefined
   try {
@@ -704,6 +708,18 @@ async function connect(port: number, signal?: AbortSignal, exclusive = false): P
   const target = pickTarget(list)
   const url = target?.webSocketDebuggerUrl
   if (typeof url !== 'string' || !url) { release?.(); return undefined }
+  if (exclusive === 'account-menu') {
+    // A client-wide mutation must not guess between multiple signing pages
+    // or operate a web tab. The page program checks the live URL again.
+    const endpoint = new URL(url)
+    if (!Array.isArray(list) || list.filter(item => pickTarget([item])).length !== 1
+      || typeof target?.url !== 'string' || new URL(target.url).protocol === 'https:'
+      || endpoint.protocol !== 'ws:' || !['127.0.0.1', 'localhost', '[::1]'].includes(endpoint.hostname)
+      || endpoint.username || endpoint.password || Number(endpoint.port || 80) !== port) {
+      release?.()
+      return undefined
+    }
+  }
   const socket = new WebSocket(url)
   await new Promise<void>((resolve, reject) => {
     const cleanup = (): void => { clearTimeout(timer); signal?.removeEventListener('abort', abort); socket.removeEventListener('open', opened); socket.removeEventListener('error', failed) }
@@ -1350,9 +1366,33 @@ export async function bridgeJson({ url, body, port = DEFAULT_BRIDGE_PORT, signal
   }
 }
 
+async function switchDesktopAccount(target: DesktopAccountTarget, port: number, signal: AbortSignal): Promise<DesktopAccountSelection> {
+  const cdp = await connect(port, signal, 'account-menu')
+  if (!cdp) return 'unavailable'
+  try {
+    // Menu rendering is asynchronous. Only the first step may open it, and
+    // only a waiting result may advance to another step on this connection.
+    for (let step = 0; step < 16; step++) {
+      if (step) await delay(100, undefined, { signal })
+      // The account action may immediately destroy its execution context.
+      // Do not click again if the renderer goes away before returning a result.
+      const result = await cdp.send('Runtime.evaluate', {
+        expression: accountMenuProgram(target, step === 0), returnByValue: true, userGesture: true,
+      }, signal, 2000).catch(() => undefined)
+      signal.throwIfAborted()
+      if (!result) return 'uncertain'
+      const status = record(result.result)?.value
+      if (status === 'selected' || status === 'not-found' || status === 'ambiguous') return status
+      if (status !== 'waiting') return 'unavailable'
+    }
+    return 'unavailable'
+  } finally { cdp.close() }
+}
+
 export const liveBridge: BridgeTransport = {
   available: bridgeAvailable,
   ensure: ensureBridge,
+  switchAccount: switchDesktopAccount,
   stream: (url, body, port, signal, onResponse, expectedUserId, onDispatch) => bridgeStream({ url, body, port, signal, onResponse, expectedUserId, onDispatch }),
   json: (url, body, port, signal, protocol, expectedUserId) => bridgeJson({ url, body, port, signal, protocol, expectedUserId }),
 }

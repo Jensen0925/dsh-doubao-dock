@@ -2,6 +2,8 @@ import { test } from 'vitest'
 import assert from 'node:assert/strict'
 import { createDoubaoAdapter, type GenerateOptions, type HostChunk } from '../src/adapter.js'
 import { MemoryConversationStore, type ConversationStore } from '../src/conversations.js'
+import { HistoryTransferGate } from '../src/history-transfer.js'
+import { acquireAccountGeneration } from '../src/doubao/generation-queue.js'
 import { DoubaoClient, DoubaoError, type WorkChatOptions, type WorkStreamEvent } from '../src/doubao/client.js'
 import type { Account, ModelConfig } from '../src/types.js'
 
@@ -14,7 +16,7 @@ const collect = async (stream: AsyncIterable<HostChunk>): Promise<HostChunk[]> =
 const assistant = (chunks: HostChunk[]): NonNullable<GenerateOptions['messages']>[number] => ({ role: 'assistant', content: chunks.flatMap(chunk => chunk.type === 'block-end' ? [chunk.block] : []) })
 type Respond = (options: WorkChatOptions, index: number) => AsyncGenerator<WorkStreamEvent>
 
-function setup(respond?: Respond, conversations: ConversationStore = new MemoryConversationStore()) {
+function setup(respond?: Respond, conversations: ConversationStore = new MemoryConversationStore(), historyTransfers?: HistoryTransferGate, isManuallySelectedAccount?: (account: Account) => boolean) {
   const calls: Array<{ prompt: string; options: WorkChatOptions }> = []
   let activeAccount = account
   const instance = new DoubaoClient({ session })
@@ -26,9 +28,113 @@ function setup(respond?: Respond, conversations: ConversationStore = new MemoryC
     yield { text: `answer-${index}` }
     yield { done: true }
   }
-  const adapter = createDoubaoAdapter({ getAccount: () => activeAccount, getModels: () => [model, { ...model, id: 'other-model', modelItemKey: 'other-model' }], createClient: () => instance, conversations })
+  const adapter = createDoubaoAdapter({ getAccount: () => activeAccount, getModels: () => [model, { ...model, id: 'other-model', modelItemKey: 'other-model' }], createClient: () => instance, conversations, historyTransfers, isManuallySelectedAccount })
   return { adapter, calls, conversations, setAccount: (value: Account) => { activeAccount = value } }
 }
+
+test('cross-account continuation waits for one explicit approval and starts a fresh target-account thread', async () => {
+  const store = new MemoryConversationStore(), gate = new HistoryTransferGate(), { adapter, calls, conversations, setAccount } = setup(undefined, store, gate)
+  const first = await collect(adapter.stream(base))
+  const firstReply = assistant(first)
+  const otherAccount: Account = { ...account, id: 'offline-account-b', label: 'Offline account B', identity: { userId: 'offline-user-b' } }
+  const latest = conversations.get(base.sessionId!, account)!
+  store.set(base.sessionId!, otherAccount, { conversationId: 'older-target-thread', requestMode: 'chat' })
+  store.set(base.sessionId!, account, latest)
+  setAccount(otherAccount)
+
+  const blocked = await collect(adapter.stream({ ...base, messages: [...base.messages!, firstReply, { role: 'user', content: 'follow up' }] }))
+  assert.equal(calls.length, 1, 'the target account receives no request before approval')
+  assert.equal(blocked.at(-1)?.type, 'finish')
+  const failure = blocked.at(-1)
+  assert.ok(failure?.type === 'finish' && failure.reason.failure?.code === 'HISTORY_TRANSFER_REQUIRED')
+  assert.equal(conversations.getActiveAccountId?.(base.sessionId!), account.id)
+  const requests = gate.list()
+  assert.equal(requests.length, 1)
+  assert.equal(requests[0]?.fromAccountId, account.id)
+  assert.equal(requests[0]?.toAccountId, otherAccount.id)
+  assert.equal(JSON.stringify(requests).includes('follow up'), false)
+
+  gate.confirm(requests[0]!.id, true)
+  const transferred = await collect(adapter.stream({ ...base, messages: [...base.messages!, firstReply, { role: 'user', content: 'follow up' }] }))
+  assert.equal(calls.length, 2)
+  assert.equal(calls[1]?.options.conversation, undefined, 'approval does not continue target account B\'s older cursor')
+  assert.match(calls[1]!.prompt, /first question/)
+  assert.match(calls[1]!.prompt, /follow up/)
+  assert.ok(transferred.some(chunk => chunk.type === 'text-delta'))
+  assert.equal(conversations.getActiveAccountId?.(base.sessionId!), otherAccount.id)
+  assert.equal(gate.list().length, 0, 'approval is consumed once')
+
+  const nextMessages = [...base.messages!, firstReply, { role: 'user', content: 'follow up' }, assistant(transferred), { role: 'user', content: 'one more' }]
+  await collect(adapter.stream({ ...base, messages: nextMessages }))
+  assert.equal(calls[2]?.options.conversation?.conversationId, 'cloud-1')
+  assert.equal(calls[2]?.options.clearContext, false)
+  assert.equal(calls[2]?.prompt, '[user] one more')
+})
+
+test('automatic account-pool selections keep their existing continuation behavior', async () => {
+  const gate = new HistoryTransferGate(), store = new MemoryConversationStore()
+  const { adapter, calls, setAccount } = setup(undefined, store, gate, () => false)
+  const first = await collect(adapter.stream(base))
+  setAccount({ ...account, id: 'pool-account-b', identity: { userId: 'pool-user-b' } })
+  const switched = await collect(adapter.stream({ ...base, messages: [...base.messages!, assistant(first), { role: 'user', content: 'automatic retry context' }] }))
+  assert.deepEqual(switched.at(-1), { type: 'finish', reason: { kind: 'stop' } })
+  assert.equal(calls.length, 2)
+  assert.equal(gate.list().length, 0)
+})
+
+test.each(['compaction', 'image-gen'])('cross-account %s requires approval and leaves the ordinary chat cursor intact', async kind => {
+  const conversations = new MemoryConversationStore(), gate = new HistoryTransferGate()
+  const target = { ...account, id: 'isolated-target' }
+  const cursor = { conversationId: 'private-original', messageIndex: 2, requestMode: 'chat' as const }
+  conversations.set(base.sessionId!, account, cursor)
+  const calls: string[] = []
+  const client = new DoubaoClient({ session })
+  client.streamWorkChat = async function* (prompt, options) {
+    calls.push(prompt)
+    assert.equal(options.conversation, undefined)
+    yield { conversation: { conversationId: 'isolated', messageIndex: 5 } }
+    if (kind === 'image-gen') yield { images: [{ url: 'https://example.invalid/offline.png' }] }
+    else yield { text: 'summary' }
+    yield { done: true }
+  }
+  const adapter = createDoubaoAdapter({
+    getAccount: () => target, getModelProfileId: () => target.id, historyTransfers: gate, conversations,
+    getModels: () => [model, { ...model, id: 'image-gen' }], createClient: () => client,
+  })
+  const options = { ...base, ...(kind === 'image-gen' ? { model: 'image-gen' } : { purpose: 'compaction' }) }
+  const blocked = (await collect(adapter.stream(options))).at(-1)
+  assert.ok(blocked?.type === 'finish' && blocked.reason.failure?.code === 'HISTORY_TRANSFER_REQUIRED')
+  assert.equal(calls.length, 0)
+  gate.confirm(gate.list()[0].id, true)
+  const allowed = (await collect(adapter.stream(options))).at(-1)
+  assert.deepEqual(allowed, { type: 'finish', reason: { kind: 'stop' } })
+  assert.equal(calls.length, 1)
+  assert.match(calls[0], /first question/)
+  assert.deepEqual(conversations.get(base.sessionId!, account), cursor)
+  assert.equal(conversations.get(base.sessionId!, target), undefined)
+  assert.deepEqual(gate.list(), [])
+})
+
+test.each(['manual', 'pool'])('a queued manual request cannot bypass confirmation after switching to a different %s selection', async change => {
+  const conversations = new MemoryConversationStore(), gate = new HistoryTransferGate()
+  conversations.set(base.sessionId!, account, { conversationId: 'owner-thread' })
+  const target = { ...account, id: 'queued-target' }
+  let profileId: string | null = target.id
+  const adapter = createDoubaoAdapter({
+    getAccount: () => target, getModelProfileId: () => profileId, getModels: () => [model],
+    historyTransfers: gate, conversations, isAccountCurrent: () => true,
+    createClient: () => assert.fail('an obsolete queued request must not create a client'),
+  })
+  const release = await acquireAccountGeneration(target.id)
+  try {
+    const pending = collect(adapter.stream(base))
+    profileId = change === 'manual' ? account.id : null
+    release()
+    const blocked = (await pending).at(-1)
+    assert.ok(blocked?.type === 'finish' && blocked.reason.failure?.code === 'ACCOUNT_CHANGED')
+    assert.deepEqual(gate.list(), [])
+  } finally { release() }
+})
 
 test('a proven complete prefix continues the same cloud thread with only new messages', async () => {
   const { adapter, calls, conversations } = setup()
@@ -235,6 +341,26 @@ test('overlapping requests for one bound Host session fail without dispatching a
   await stream.return(undefined)
   await collect(adapter.stream(base))
   assert.equal(calls.length, 2)
+})
+
+test('a manually switched account waits for the previous owner before checking transfer consent', async () => {
+  const gate = new HistoryTransferGate()
+  const { adapter, calls, setAccount } = setup(async function* () {
+    yield { text: 'started before receiving an upstream cursor' }
+    yield { conversation: { conversationId: 'previous-thread', messageIndex: 1 } }
+    yield { done: true }
+  }, new MemoryConversationStore(), gate)
+  const original = adapter.stream(base)
+  try {
+    assert.equal((await original.next()).value?.type, 'block-start')
+    setAccount({ ...account, id: 'different-manual-account' })
+    const overlap = (await collect(adapter.stream(base))).at(-1)
+    assert.ok(overlap?.type === 'finish' && overlap.reason.failure?.code === 'CONVERSATION_BUSY')
+    await collect(original)
+    const next = (await collect(adapter.stream(base))).at(-1)
+    assert.ok(next?.type === 'finish' && next.reason.failure?.code === 'HISTORY_TRANSFER_REQUIRED')
+    assert.equal(calls.length, 1)
+  } finally { await original.return(undefined) }
 })
 
 test.each(['stop', 'aborted'] as const)('a consumer can stop reading at %s without retaining the account or conversation', async kind => {

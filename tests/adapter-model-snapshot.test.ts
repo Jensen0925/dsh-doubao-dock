@@ -24,3 +24,20 @@ test('prepareCall binds model metadata and generation to the same configuration 
   assert.equal(received?.model.contextWindow, model.contextWindow)
   assert.deepEqual(chunks.at(-1), { type: 'finish', reason: { kind: 'stop' } })
 })
+
+test.each(['prepareCall', 'stream'])('%s cannot use a model snapshot after changing the active profile', async entry => {
+  let active = account
+  const adapter = createDoubaoAdapter({
+    getAccount: () => active, getModelProfileId: () => active.id,
+    getModels: () => [{ ...model, modelItemKey: active.id }],
+    createClient: () => assert.fail('no dispatch is allowed using a different profile'),
+  })
+  const options = { model: model.id, messages: [{ role: 'user', content: 'offline' }] }
+  const prepared = entry === 'prepareCall' ? await adapter.prepareCall('doubao', model.id) : undefined
+  const deferred = prepared ? undefined : adapter.stream(options)
+  active = { ...account, id: 'another-account' }
+  const chunks: HostChunk[] = []
+  for await (const chunk of (prepared ? prepared.stream(options) : deferred!)) chunks.push(chunk)
+  const blocked = chunks.at(-1)
+  assert.ok(blocked?.type === 'finish' && blocked.reason.failure?.code === 'ACCOUNT_CHANGED')
+})

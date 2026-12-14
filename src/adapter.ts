@@ -14,6 +14,7 @@ import { isolatedHostTools, TOOL_ISOLATION_RULE, TOOL_POLICY_VERSION } from './d
 import { requiresSubscription } from './model-access.js'
 import { hostImageTarget, LlmAdapterBase } from './protocol/host.js'
 import { ConversationCapacityError, MAX_CONTEXT_MESSAGE_HASHES, MemoryConversationStore, type ConversationStore, type WorkConversation } from './conversations.js'
+import type { HistoryTransferGate } from './history-transfer.js'
 
 export const PROVIDER_ID = 'doubao'
 export const PROVIDER_NAME = '豆包工作 · Doubao Work'
@@ -41,6 +42,8 @@ export interface AdapterDeps {
   signal?: AbortSignal
   getAccount: () => Account | undefined
   getModels: () => ModelConfig[]
+  /** Manually selected profile owner, or null for the shared catalog (pool or no account). */
+  getModelProfileId?: () => string | null
   /** Exact opt-in names, still restricted to the tools supplied by the current Host request. */
   allowedPluginTools?: readonly string[]
   /** Validate the bound account without changing the request-scoped selection. */
@@ -54,6 +57,10 @@ export interface AdapterDeps {
   createClient?: (account: Account) => DoubaoClient
   clientOptions?: Partial<DoubaoClientOptions>
   conversations?: ConversationStore
+  /** Optional live confirmation gate. Older/offline adapters retain prior behavior when omitted. */
+  historyTransfers?: Pick<HistoryTransferGate, 'authorize'>
+  /** Compatibility hook for adapters that do not expose profile identity. */
+  isManuallySelectedAccount?: (account: Account) => boolean
   project?: () => { projectId: string; projectName?: string } | undefined
   /** Resolve a configured project name for the account bound to this attempt. */
   resolveProject?: (account: Account, signal?: AbortSignal) => Promise<{ projectId: string; projectName?: string } | undefined>
@@ -300,14 +307,15 @@ export class DoubaoAdapter extends LlmAdapterBase {
   async prepareCall(provider: string, id: string, signal?: AbortSignal): Promise<{ model: Record<string, unknown>; stream: (options: GenerateOptions) => AsyncGenerator<HostChunk> }> {
     // Resolve metadata and the executable request from one configuration version.
     const snapshot = structuredClone(this.configuredModel(provider, id, signal))
+    const profileId = this.deps.getModelProfileId?.()
     return { model: modelInfo(provider, snapshot), stream: options => {
       const combined = signal && options.signal ? AbortSignal.any([signal, options.signal]) : signal ?? options.signal
-      return this.run({ ...options, model: id, signal: combined }, snapshot)
+      return this.run({ ...options, model: id, signal: combined }, snapshot, profileId)
     } }
   }
   stream(options: GenerateOptions): AsyncGenerator<HostChunk> {
     const configured = this.deps.getModels().find(model => model.id === options.model)
-    return this.run(options, configured ? structuredClone(configured) : undefined)
+    return this.run(options, configured ? structuredClone(configured) : undefined, this.deps.getModelProfileId?.())
   }
   private client(account: Account): DoubaoClient {
     const signature = `${account.id}:${getAccountScheduler(account.id).epoch}:${createHash('sha256').update(JSON.stringify(account.session)).digest('hex')}`
@@ -366,7 +374,7 @@ export class DoubaoAdapter extends LlmAdapterBase {
       ...(!aborted && error instanceof ImageOffloadRequiredError ? { offloadImages: error.offloadImages } : {}),
     } } }
   }
-  private async *run(options: GenerateOptions, model?: ModelConfig): AsyncGenerator<HostChunk> {
+  private async *run(options: GenerateOptions, model: ModelConfig | undefined, profileId: string | null | undefined): AsyncGenerator<HostChunk> {
     if(this.deps.signal)options={...options,signal:options.signal?AbortSignal.any([options.signal,this.deps.signal]):this.deps.signal}
     if (options.purpose === 'session-title') {
       try {
@@ -387,6 +395,9 @@ export class DoubaoAdapter extends LlmAdapterBase {
     let selectionRevision: number | undefined
     try {
       options.signal?.throwIfAborted()
+      // Async generators can start much later than the model snapshot. Do not
+      // resolve an old profile against a new account or a newly enabled pool.
+      if (profileId !== this.deps.getModelProfileId?.()) throw new DoubaoError('所选账号或账号池模式已变化，请重新发起请求。', 'ACCOUNT_CHANGED', 409, undefined, true)
       binding = this.deps.bindAccountPool?.(options.signal)
       const selected = binding ? binding.resolve() : this.deps.getAccount()
       current = selected ? structuredClone(selected) : undefined
@@ -405,7 +416,7 @@ export class DoubaoAdapter extends LlmAdapterBase {
       const progress = (): void => { progressed = true }
       // A failed attempt fully settles its reader, task responder and temp directory
       // before the callback can bind another account.
-      for await (const chunk of this.runAttempt(options, model, current, progress, error => { failure = error })) {
+      for await (const chunk of this.runAttempt(options, model, current, progress, error => { failure = error }, profileId)) {
         // Hosts can stop polling as soon as they see finish. Drain the attempt's
         // finally block first so the next turn can acquire both leases.
         if (chunk.type === 'finish') terminal = chunk
@@ -432,7 +443,7 @@ export class DoubaoAdapter extends LlmAdapterBase {
       return
     }
   }
-  private async *runAttempt(options: GenerateOptions, model: ModelConfig | undefined, current: Account | undefined, progress: () => void, onFailure: (error: unknown) => void): AsyncGenerator<HostChunk> {
+  private async *runAttempt(options: GenerateOptions, model: ModelConfig | undefined, current: Account | undefined, progress: () => void, onFailure: (error: unknown) => void, profileId: string | null | undefined): AsyncGenerator<HostChunk> {
     let releaseConversation: (() => void) | undefined
     let releaseAccount: (() => void) | undefined
     let releaseCapacity: (() => void) | undefined
@@ -486,9 +497,14 @@ export class DoubaoAdapter extends LlmAdapterBase {
         name: tool.name, description: tool.description ?? '', parameters: typeof tool.parameters === 'object' && tool.parameters !== null ? tool.parameters as Record<string, unknown> : { type: 'object', properties: {} },
       } })) : []
       if (imageCapability) tools.push(nativeImageTool())
-      const sessionId = compaction || imageTurn ? undefined : options.sessionId || undefined
-      if (sessionId) {
-        const key = JSON.stringify([sessionId, current.id, current.identity?.userId ?? null])
+      // Helpers send the Host history too, but must never resume or overwrite
+      // the ordinary upstream cursor. Manual selection is bound before waiting.
+      const historySessionId = options.sessionId || undefined
+      const sessionId = compaction || imageTurn ? undefined : historySessionId
+      const manuallyBound = profileId === undefined ? (this.deps.isManuallySelectedAccount?.(current) ?? true) : profileId !== null
+      const gated = manuallyBound && this.deps.historyTransfers
+      if (historySessionId && (sessionId || gated)) {
+        const key = JSON.stringify(gated ? [historySessionId] : [historySessionId, current.id, current.identity?.userId ?? null])
         if (this.activeConversations.has(key)) throw new DoubaoError('当前会话已有进行中的豆包请求，请等待该请求结束。', 'CONVERSATION_BUSY', 409)
         this.activeConversations.add(key)
         releaseConversation = () => { this.activeConversations.delete(key) }
@@ -500,10 +516,29 @@ export class DoubaoAdapter extends LlmAdapterBase {
       const assertCurrent = () => {
         options.signal?.throwIfAborted()
         if (this.deps.isAccountCurrent && !this.deps.isAccountCurrent(current)) throw new DoubaoError('账号已移除或会话已更新，请重新发起请求。', 'ACCOUNT_CHANGED', 409, undefined, true)
+        if (this.deps.getModelProfileId?.() !== profileId || (profileId != null && profileId !== current.id)
+          || (profileId === undefined && manuallyBound && this.deps.isManuallySelectedAccount?.(current) === false))
+          throw new DoubaoError('请求等待期间所选账号或账号池模式已变化，请重新发起请求。', 'ACCOUNT_CHANGED', 409, undefined, true)
       }
       assertCurrent()
       const client = this.client(structuredClone(current))
-      let conversation: WorkConversation | undefined = sessionId ? this.conversations.get(sessionId, current) : undefined
+      let transferAccepted = false
+      if (historySessionId && gated) {
+        const previousOwner = this.conversations.getActiveAccountId?.(historySessionId)
+        if (previousOwner && previousOwner !== current.id) {
+          const decision = gated.authorize(historySessionId, previousOwner, current)
+          if (!decision.allowed) {
+            throw new DoubaoError(
+              `此 Harness 会话此前使用过另一个豆包账号。为保护历史内容，本次未向当前账号发送请求。请在豆包驿站设置中确认是否向当前账号发送此会话历史，或切回原账号并新开会话。确认后请手动重试。${decision.requestId ? `确认编号：${decision.requestId}` : ''}`,
+              'HISTORY_TRANSFER_REQUIRED', 409, undefined, true,
+            )
+          }
+          transferAccepted = true
+        }
+      }
+      // Explicit approval starts a fresh upstream thread under this account. It
+      // never resumes that account's older cursor with a potentially unrelated history.
+      let conversation: WorkConversation | undefined = sessionId && !transferAccepted ? this.conversations.get(sessionId, current) : undefined
       if (sessionId) releaseCapacity = this.conversations.reserve?.(sessionId, current)
       // Harness executes the prompt-level tools after the completed reply.
       // A native Doubao task would wait on a separate runtime that cannot read

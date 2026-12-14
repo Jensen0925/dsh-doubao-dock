@@ -8,6 +8,7 @@ import {DockService} from '../src/service.js'
 import {DoubaoError} from '../src/doubao/client.js'
 import {createAccountPool} from '../src/account-pool.js'
 import {createDoubaoAdapter,type HostChunk} from '../src/adapter.js'
+import {MemoryConversationStore} from '../src/conversations.js'
 import type {DoubaoClient} from '../src/doubao/client.js'
 import type {ModelConfig} from '../src/types.js'
 import {ROUTES} from '../src/http.js'
@@ -109,8 +110,13 @@ test('the native adapter uses pool fallback end to end while saved current and e
  await service.dispatch('POST','/accounts/auto-switch',{enabled:true,accountIds:[a.id,b.id]})
  const model:ModelConfig={id:'pool-test',name:'测试',modelItemKey:'5',mode:'work',source:'manual',enabled:true,contextWindow:128000,maxTokens:8192,images:false,reasoning:false,tools:false,thinking:'disabled'}
  const used:string[]=[]
- const adapter=createDoubaoAdapter({getAccount:service.getAccount,getModels:()=>[model],bindAccountPool:service.bindAccountPool,createClient:account=>({async *streamWorkChat(){used.push(account.session.cookie);if(account.id===a.id)throw quota();yield{text:'OK'};yield{done:true}}})as unknown as DoubaoClient})
- const chunks:HostChunk[]=[];for await(const chunk of adapter.stream({model:model.id}))chunks.push(chunk)
+ const conversations=new MemoryConversationStore(),sessionId='automatic-pool-conversation'
+ conversations.set(sessionId,b,{conversationId:'previous-pool-thread',requestMode:'chat'})
+ const adapter=createDoubaoAdapter({getAccount:service.getAccount,getModels:()=>[model],getModelProfileId:service.getModelProfileId,bindAccountPool:service.bindAccountPool,
+  historyTransfers:service.historyTransfers,conversations,
+  createClient:account=>({async *streamWorkChat(){used.push(account.session.cookie);if(account.id===a.id)throw quota();yield{text:'OK'};yield{done:true}}})as unknown as DoubaoClient})
+ const chunks:HostChunk[]=[];for await(const chunk of adapter.stream({model:model.id,sessionId}))chunks.push(chunk)
+ assert.deepEqual(service.historyTransfers.list(),[],'a preferred pool member is still routed automatically even when it matches the selected account')
  assert.deepEqual(used,[a.session.cookie,b.session.cookie]);assert.equal(store.snapshot().activeAccountId,a.id);assert.equal(chunks.at(-1)?.type,'finish');assert.equal(chunks.at(-1)&&((chunks.at(-1))as Extract<HostChunk,{type:'finish'}>).reason.kind,'stop')
  const next=service.bindAccountPool().resolve();assert.equal(next?.id,b.id,'new calls avoid the recently exhausted current member')
 })

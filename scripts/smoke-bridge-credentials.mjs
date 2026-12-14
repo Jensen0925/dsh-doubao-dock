@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict'
 import { createServer } from 'node:net'
 import { chromium } from '@playwright/test'
+import { smokeAccountMenu } from './smoke-account-menu.mjs'
 import { bridgeJson, bridgeStream } from '../src/doubao/bridge.ts'
 
 const reservation = createServer()
@@ -52,5 +53,6 @@ try {
       results.push({ transport, switchAccount, businesses, passed: true })
     } finally { await context.close() }
   }
-  console.log(JSON.stringify({ offlineOnly: true, realChrome: true, results }, null, 2))
+  await smokeAccountMenu(browser)
+  console.log(JSON.stringify({ accountMenu: 'passed', offlineOnly: true, realChrome: true, results }, null, 2))
 } finally { await browser.close() }

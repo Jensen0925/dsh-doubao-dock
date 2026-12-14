@@ -346,6 +346,54 @@ function autoCheckinSwitch(app) {
   return app.find((node) => node.props?.role === 'switch' && node.props?.['aria-label'] === '自动签到')
 }
 
+test('check-in review requires a read-only status confirmation before a single-account retry appears', async () => {
+  const day = checkinDay()
+  const account = { id: 'review', label: '待核对账号', checkin: { date: day, checkedAt: new Date().toISOString(), status: 'error', code: 'CHECKIN_UNCONFIRMED', message: '提交结果不明确。' } }
+  let plan = { state: 'review', message: '提交结果不明确。' }
+  const calls = [], outcomes = []
+  const run = async (path, data, success) => {
+    calls.push({ path, data })
+    const result = path === '/checkin/status' ? { checkinCheck: { date: day, status: 'pending' }, confirmedPending: true } : { checkin: { status: 'success', reward: 12 } }
+    if (path === '/checkin/status') plan = { state: 'retry' }
+    const outcome = success?.(result)
+    outcomes.push(outcome)
+    return outcome
+  }
+  const app = pageHarness(async () => ({}), null, ui => ui.AccountCheckinStatus({ account, checkin: account.checkin, checking: false, queryFailed: false, plan, busy: '', login: { state: 'idle' }, run }))
+  onTestFinished(() => app.unmount())
+  assert.equal(app.find(node => node.props?.['aria-label'] === '单独重试签到 — 待核对账号'), undefined)
+  const inspect = app.find(node => node.props?.['aria-label'] === '检查豆包签到状态 — 待核对账号')
+  assert.ok(inspect)
+  await inspect.props.onClick(); await app.flush()
+  assert.equal(JSON.stringify(calls), JSON.stringify([{ path: '/checkin/status', data: { id: 'review' } }]))
+  assert.match(outcomes[0], /已确认今日未签到，可安全重试/)
+  app.rerender()
+  const retry = app.find(node => node.props?.['aria-label'] === '单独重试签到 — 待核对账号')
+  assert.ok(retry)
+  await retry.props.onClick(); await app.flush()
+  assert.equal(JSON.stringify(calls[1]), JSON.stringify({ path: '/checkin', data: { id: 'review' } }))
+  assert.match(outcomes[1], /新增领取 12 积分/)
+})
+
+test('unknown check-in errors never expose a retry action and summaries count only confirmed rewards', () => {
+  const day = checkinDay()
+  const account = { id: 'unknown', label: '未知失败账号', checkin: { date: day, status: 'error', code: 'FUTURE_UNKNOWN_CODE', message: '失败原因未知。' } }
+  const app = pageHarness(async () => ({}), null, ui => ui.AccountCheckinStatus({ account, checkin: account.checkin, checking: false, queryFailed: false, plan: undefined, busy: '', login: { state: 'idle' }, run: () => { throw new Error('must not submit a claim') } }))
+  onTestFinished(() => app.unmount())
+  assert.equal(app.find(node => node.props?.['aria-label'] === '单独重试签到 — 未知失败账号'), undefined)
+  assert.match(app.text, /签到失败/)
+  app.unmount()
+
+  const state = { ...manualCheckinState(), checkinPlans: { a: { state: 'done' }, b: { state: 'review' } } }
+  state.accounts[0].checkin = { date: day, status: 'success', reward: 12 }
+  state.accounts[1].checkin = { date: day, status: 'success' }
+  const summary = pageHarness(async () => ({}), null, ui => ui.CheckinSummary({ state, busy: '', login: { state: 'idle' }, run: () => undefined, checkinAll: () => undefined }))
+  onTestFinished(() => summary.unmount())
+  assert.match(summary.text, /新增领取 2 个 · \+12 积分/)
+  assert.doesNotMatch(summary.text, /待核对 1 个/, 'a confirmed success overrides a stale review flag')
+  assert.doesNotMatch(summary.text, /\+999/)
+})
+
 test('automatic check-in defaults off for old state responses and exposes its execution conditions without sending claims', async () => {
   const state = manualCheckinState()
   delete state.autoCheckin
@@ -700,7 +748,7 @@ test('account pool follows the approved two-line rows and expandable balances wh
   for (const account of state.accounts) {
     const row = app.find((node) => node.type === 'article' && node.props?.className === 'dbd-account' && node.props['data-account-id'] === account.id)
     assert.ok(row)
-    for (const className of ['dbd-pool-identity', 'dbd-pool-probe', 'dbd-pool-checkin', 'dbd-actions dbd-pool-actions']) {
+    for (const className of ['dbd-pool-identity', 'dbd-pool-probe', 'dbd-pool-checkin dbd-checkin-row', 'dbd-actions dbd-pool-actions']) {
       assert.ok(row.props.children.some((node) => node?.props?.className === className), `account ${account.id} must retain ${className}`)
     }
     assert.ok(app.find((node) => node.props?.['aria-label'] === `修改名称 ${account.label}`))
@@ -1089,18 +1137,135 @@ test('an oversized all-account backup exposes a usable single-account recovery d
   assert.doesNotMatch(app.text, /fixture-backup-secret|sessionid=/)
 })
 
-test('single-signer deployments disable unsupported automatic account switching and explain the required desktop account', async () => {
+test('single-signer deployments hide unsupported automatic account switching and explain the required desktop account', async () => {
   const state = { ...loggedInModels([]), accountSwitchSupported: false }
   const app = modelPageHarness(state)
   onTestFinished(() => app.unmount()); await app.flush()
   const control = app.find(node => node.props?.['aria-label'] === '账号自动切换')
-  assert.equal(control.props.disabled, true)
-  await control.props.onClick(); await app.flush()
-  assert.equal(app.requests.filter(call => call.path === '/accounts/auto-switch').length, 0)
+  assert.equal(control, undefined, 'unsupported automatic account switching is hidden')
+  assert.equal(app.find(node => node.props?.['aria-label'] === '将主账号加入自动切换账号池'), undefined)
   assert.match(app.text, /官方客户端.*同一账号|官方客户端.*登录.*账号/)
   assert.ok(app.find(node => node.type === 'h2' && app.textOf(node) === '账号库'))
   assert.match(app.text, /当前连接所选账号：主账号/)
   assert.equal(app.find(node => node.type === 'h2' && app.textOf(node) === '账号池'), undefined)
+})
+
+async function desktopSwitchPage(view, activate, flags = {}) {
+  const state = { ...manualCheckinState(), accountSwitchSupported: false, desktopAccountSwitchSupported: true, checkinEnabled: false, ...flags }
+  for (const account of state.accounts) account.health = { state: 'available', checkedAt: new Date().toISOString() }
+  const app = pageHarness(async (path, options) => {
+    if (path === '/state') return structuredClone(state)
+    if (path === '/quota') return { accountId: state.activeAccountId, quota: structuredClone(state.accounts.find(account => account.id === state.activeAccountId).quota) }
+    if (path === '/quotas/refresh') return { ...structuredClone(state), errors: {} }
+    if (path === '/accounts/activate') return activate(state, JSON.parse(options.body))
+    throw new Error(path)
+  }, null, view === 'composer' ? ui => ui.ComposerAccountChip({ useProjection: () => ({ next: { provider: 'doubao' } }) }) : undefined)
+  onTestFinished(() => app.unmount())
+  await app.flush()
+  if (view === 'composer') {
+    app.find(node => node.props?.['aria-haspopup'] === 'dialog').props.onClick()
+    await app.flush()
+  }
+  const action = label => app.find(node => node.props?.['aria-label'] === label)
+  const requests = () => app.requests.filter(call => call.path === '/accounts/activate').map(call => JSON.parse(call.options.body))
+  return { app, action, requests }
+}
+
+test.each(['settings', 'composer'])('%s syncs the desktop and the plugin only on explicit selection, including the current account', async view => {
+  let finish
+  const { app, action, requests } = await desktopSwitchPage(view, (state, body) => new Promise(resolve => {
+    finish = () => { state.activeAccountId = body.id; resolve({ ok: true, desktopSynced: true }) }
+  }))
+  assert.deepEqual(requests(), [])
+  assert.match(app.text, view === 'settings' ? /一起切换/ : /同步并切换/)
+  assert.match(app.text, /同步到豆包/)
+  if (view === 'settings') {
+    assert.equal(app.find(node => node.props?.['aria-label'] === '账号自动切换'), undefined)
+    assert.equal(app.button('切换'), undefined)
+  } else {
+    await action('刷新当前账号积分').props.onClick(); await app.flush()
+  }
+  const target = action(view === 'settings' ? '一起切换至 备用账号' : '同步并切换 — 备用账号')
+  const pending = target.props.onClick(); await app.flush()
+  assert.equal(action(view === 'settings' ? '一起切换至 备用账号' : '同步并切换 — 备用账号').props['aria-busy'], true)
+  assert.equal(action('同步到豆包 — 主账号').props.disabled, true)
+  await target.props.onClick()
+  assert.deepEqual(requests(), [{ id: 'b', syncDesktop: true }])
+  assert.doesNotMatch(app.text, /已同步至/)
+  finish(); await pending; await app.flush()
+  assert.match(app.text, /插件和豆包已同步至「备用账号」/)
+  assert.equal(action('同步到豆包 — 备用账号').props.disabled, false)
+  const quotaReads = () => app.requests.filter(call => call.path === '/quota').length
+  const before = quotaReads()
+  const retry = action('同步到豆包 — 备用账号').props.onClick(); await app.flush()
+  assert.deepEqual(requests(), [{ id: 'b', syncDesktop: true }, { id: 'b', syncDesktop: true }])
+  finish(); await retry; await app.flush()
+  assert.match(app.text, /插件和豆包已同步至「备用账号」/)
+  assert.equal(quotaReads(), before + 1)
+  assert.equal(app.requests.some(call => call.path === '/accounts/auto-switch'), false)
+})
+
+test.each(['settings', 'composer'])('%s never announces success when the active selection changes before the follow-up read', async view => {
+  const { app, action } = await desktopSwitchPage(view, () => ({ ok: true, desktopSynced: true }))
+  await action(view === 'settings' ? '一起切换至 备用账号' : '同步并切换 — 备用账号').props.onClick(); await app.flush()
+  assert.match(app.text, /未确认豆包客户端切换成功/)
+  assert.doesNotMatch(app.text, /已同步至/)
+  assert.equal(action('同步到豆包 — 主账号').props.disabled, false)
+})
+
+test.each(['settings', 'composer'])('%s preserves the selection on desktop failure and does not claim sync after a legacy response', async view => {
+  let legacy = false
+  const { app, action, requests } = await desktopSwitchPage(view, (state, body) => {
+    if (!legacy) return { ok: false, error: '豆包客户端没有该账号，请先在客户端登录。' }
+    state.activeAccountId = body.id
+    return { ok: true }
+  })
+  await action(view === 'settings' ? '一起切换至 备用账号' : '同步并切换 — 备用账号').props.onClick(); await app.flush()
+  assert.match(app.text, /豆包客户端没有该账号/)
+  assert.equal(action('同步到豆包 — 主账号').props.disabled, false)
+  assert.deepEqual(requests(), [{ id: 'b', syncDesktop: true }])
+  legacy = true
+  await action(view === 'settings' ? '一起切换至 备用账号' : '同步并切换 — 备用账号').props.onClick(); await app.flush()
+  assert.match(app.text, /未确认豆包客户端切换成功/)
+  assert.doesNotMatch(app.text, /已同步至/)
+  assert.equal(action('同步到豆包 — 备用账号').props.disabled, false)
+})
+
+test.each(['settings', 'composer'])('%s keeps the original local-only activation for preview and non-capable services', async view => {
+  for (const flags of [{ desktopAccountSwitchSupported: false }, { desktopAccountSwitchSupported: undefined }, { preview: true }]) {
+    const { app, requests } = await desktopSwitchPage(view, (state, body) => {
+      state.activeAccountId = body.id
+      return { ok: true }
+    }, flags)
+    assert.doesNotMatch(app.text, /一起切换|同步到豆包/)
+  const target = view === 'composer' ? app.find(node => node.props?.['aria-label'] === '切换账号 — 备用账号') : accountSwitchButton(app, '备用账号')
+    await target.props.onClick(); await app.flush()
+    assert.deepEqual(requests(), [{ id: 'b' }])
+  }
+})
+
+test.each(['settings', 'composer'])('%s clears a stale mismatch when the current account sync is confirmed and the follow-up read fails', async view => {
+  const state = { ...manualCheckinState(), accountSwitchSupported: false, desktopAccountSwitchSupported: true, checkinEnabled: false }
+  state.accounts[0].health = { state: 'available', checkedAt: new Date().toISOString() }
+  let synced = false
+  const app = pageHarness(async path => {
+    if (path === '/state') {
+      if (synced) throw new Error('refresh failed')
+      return structuredClone(state)
+    }
+    if (path === '/quota') return { ok: false, error: '官方客户端与插件所选账号不一致。' }
+    if (path === '/accounts/activate') { synced = true; return { ok: true, desktopSynced: true } }
+    throw new Error(path)
+  }, null, view === 'composer' ? ui => ui.ComposerAccountChip({ useProjection: () => ({ next: { provider: 'doubao' } }) }) : undefined)
+  onTestFinished(() => app.unmount())
+  await app.flush()
+  if (view === 'composer') {
+    app.find(node => node.props?.['aria-haspopup'] === 'dialog').props.onClick(); await app.flush()
+  }
+  assert.match(app.text, /官方客户端与插件所选账号不一致/)
+  await app.find(node => node.props?.['aria-label'] === '同步到豆包 — 主账号').props.onClick(); await app.flush()
+  assert.doesNotMatch(app.text, /官方客户端与插件所选账号不一致|刷新失败 · 上次结果/)
+  assert.match(app.text, /已同步至「主账号」.*刷新失败/)
 })
 
 test('single-signer opening checks ignore an expired backup when the selected account is fresh', async () => {
@@ -1154,7 +1319,7 @@ test('a model-test batch keeps its original account when another view changes th
     return { ok: true, latencyMs: 1, accountId: body.accountId }
   })
   onTestFinished(() => app.unmount()); await app.flush(); await app.clickTab('模型')
-  const running = app.button('测试启用模型').props.onClick(); await app.flush()
+  const running = modelBatchButton(app).props.onClick(); await app.flush()
   state.activeAccountId = 'b'
   await [...app.timers.values()].find(timer => timer.ms === 60_000).fn()
   finishFirst(); await running; await app.flush()
@@ -1170,6 +1335,11 @@ function modelPageHarness(state, reply, options = {}) {
     if (path === '/accounts/check') return { ok: true, checks: [] }
     throw new Error(`Unexpected model page request: ${path}`)
   }, null, null, options)
+}
+function modelBatchButton(app) {
+  const button = app.find((node) => node.type?.name === 'Button' && node.props?.className === 'dbd-model-batch-action')
+  assert.ok(button, 'expected the batch text-test action')
+  return button
 }
 function modelTestButton(app, name) {
   const button = app.find((node) => node.props?.['aria-label'] === `测试模型 — ${name}`)
@@ -1300,7 +1470,7 @@ test('each saved model can be tested directly, including disabled models and unk
   })
   onTestFinished(() => app.unmount())
   await app.flush(); await app.clickTab('模型')
-  assert.ok(app.button('测试启用模型'))
+  assert.ok(modelBatchButton(app))
   assert.equal(app.find((node) => node.type === 'select' && node.props?.['aria-label'] === '测试模型'), undefined)
   for (const savedModel of state.models) {
     const button = modelTestButton(app, savedModel.name)
@@ -1333,9 +1503,9 @@ test('only the edited or unsaved model loses its individual test action while an
   assert.equal(app.find((node) => node.props?.['aria-label'] === '测试结果 — 修改中'), undefined, 'an edited model must not retain a result for its previous configuration')
   assert.equal(!!modelTestButton(app, '修改中').props.disabled, true)
   assert.equal(!!modelTestButton(app, '已保存').props.disabled, false)
-  assert.equal(!!app.button('测试启用模型').props.disabled, true)
+  assert.equal(!!modelBatchButton(app).props.disabled, true)
   modelTestButton(app, '修改中').props.onClick()
-  app.button('测试启用模型').props.onClick(); await app.flush()
+  modelBatchButton(app).props.onClick(); await app.flush()
   assert.equal(modelTestRequests(app).length, 1, 'stale callbacks cannot test an unsaved model or start a batch with a draft')
   assert.equal(app.confirmations.length, 0)
   modelTestButton(app, '已保存').props.onClick(); await app.flush()
@@ -1344,7 +1514,7 @@ test('only the edited or unsaved model loses its individual test action while an
   assert.equal(state.models[0].contextWindow, 128000)
   assert.equal(app.button('手动添加'), undefined, 'manual model creation is not available')
   assert.equal(!!modelTestButton(app, '已保存').props.disabled, false)
-  assert.equal(!!app.button('测试启用模型').props.disabled, true)
+  assert.equal(!!modelBatchButton(app).props.disabled, true)
   assert.equal(app.requests.some((call) => call.path === '/models/save'), false)
   assert.deepEqual(state.models.map((entry) => entry.id), ['edited', 'saved'])
 })
@@ -1358,7 +1528,7 @@ test.each(['model', 'session'])('background changes to the same %s ID invalidate
     return { ok: true, latencyMs: 5, accountId: 'a', accountSessionVersion: 'v1' }
   })
   onTestFinished(() => app.unmount()); await app.flush(); await app.clickTab('模型')
-  await app.button('测试启用模型').props.onClick(); await app.flush()
+  await modelBatchButton(app).props.onClick(); await app.flush()
   assert.match(modelTestResult(app, '第一项'), /测试通过/)
   assert.match(modelTestResult(app, '第二项'), /测试通过/)
   if (change === 'model') state.models[0].modelItemKey = 'replacement'
@@ -1390,14 +1560,14 @@ test('batch testing starts without confirmation, ignores search and filters, pre
   selectModelFilter(app, '已启用')
   await app.flush()
   assert.equal(app.find((node) => node.props?.['aria-label'] === '测试模型 — 第一项'), undefined)
-  const action = app.button('测试启用模型').props.onClick
+  const action = modelBatchButton(app).props.onClick
   action(); action(); await app.flush()
   assert.equal(app.confirmations.length, 0, 'batch model tests must not open a confirmation dialog')
   assert.deepEqual(pending.map((entry) => entry.id), ['first'])
   assert.equal(!!modelTestButton(app, '筛选可见').props.disabled, true)
-  const progress = app.find((node) => node.type?.name === 'Button' && /^测试中 \d+\/\d+$/.test(app.textOf(node)))
+  const progress = app.find((node) => node.type?.name === 'Button' && /^停止后续测试 \d+\/\d+$/.test(app.textOf(node)))
   assert.ok(progress, 'batch testing must expose its progress in the top action')
-  assert.equal(!!progress.props.disabled, true)
+  assert.equal(!!progress.props.disabled, false, 'the visible batch control remains available so the user can stop after the current request')
   pending[0].finish({ ok: true, latencyMs: 101 }); await app.flush()
   assert.deepEqual(pending.map((entry) => entry.id), ['first', 'unknown'])
   pending[1].finish(new Response(JSON.stringify({ ok: false, error: '该模型暂不可用' }), { status: 503, headers: { 'content-type': 'application/json' } })); await app.flush()
@@ -1416,7 +1586,7 @@ test('batch testing starts without confirmation, ignores search and filters, pre
   assert.deepEqual(modelTestRequests(app).map((call) => JSON.parse(call.options.body)), [{ id: 'first' }, { id: 'unknown' }, { id: 'last' }])
   assert.deepEqual(state.models, saved)
   assert.equal(app.requests.some((call) => call.path === '/models/save'), false)
-  assert.equal(!!app.button('测试启用模型').props.disabled, false)
+  assert.equal(!!modelBatchButton(app).props.disabled, false)
   assert.equal(!!app.button('保存模型配置').props.disabled, true)
 })
 
@@ -1431,13 +1601,13 @@ test('individual and batch model tests bypass confirm even when a confirmation f
   modelTestButton(app, 'Example').props.onClick()
   assert.equal(modelTestRequests(app).length, 1, 'the individual click must dispatch immediately')
   await app.flush()
-  app.button('测试启用模型').props.onClick()
+  modelBatchButton(app).props.onClick()
   assert.equal(modelTestRequests(app).length, 2, 'the batch click must dispatch immediately')
   await app.flush()
   assert.equal(app.confirmations.length, 0)
   assert.deepEqual(modelTestRequests(app).map((call) => JSON.parse(call.options.body)), [{ id: model.id }, { id: model.id }])
   assert.equal(!!modelTestButton(app, 'Example').props.disabled, false)
-  assert.equal(!!app.button('测试启用模型').props.disabled, false)
+  assert.equal(!!modelBatchButton(app).props.disabled, false)
   assert.match(modelTestResult(app, 'Example'), /成功|通过/)
   assert.equal(app.requests.some((call) => call.path === '/models/save'), false)
 })
@@ -1452,9 +1622,9 @@ test('model tests require a connected account and batch testing requires at leas
     onTestFinished(() => app.unmount())
     await app.flush(); await app.clickTab('模型')
     assert.equal(!!modelTestButton(app, 'Example').props.disabled, individualDisabled)
-    assert.equal(!!app.button('测试启用模型').props.disabled, true)
+    assert.equal(!!modelBatchButton(app).props.disabled, true)
     if (individualDisabled) modelTestButton(app, 'Example').props.onClick()
-    app.button('测试启用模型').props.onClick(); await app.flush()
+    modelBatchButton(app).props.onClick(); await app.flush()
     assert.equal(modelTestRequests(app).length, 0, 'disabled actions retain account and enabled-model guards when invoked through stale callbacks')
     assert.equal(app.confirmations.length, 0)
   }
@@ -1469,16 +1639,16 @@ test('an individual model test prevents duplicate or batch requests until its re
   onTestFinished(() => app.unmount())
   await app.flush(); await app.clickTab('模型')
   const individual = modelTestButton(app, 'Example').props.onClick
-  const batch = app.button('测试启用模型').props.onClick
+  const batch = modelBatchButton(app).props.onClick
   individual(); individual(); batch(); await app.flush()
   assert.equal(modelTestRequests(app).length, 1)
   assert.equal(app.confirmations.length, 0)
   assert.equal(!!modelTestButton(app, 'Example').props.disabled, true)
-  assert.equal(!!app.button('测试启用模型').props.disabled, true)
+  assert.equal(!!modelBatchButton(app).props.disabled, true)
   finish({ ok: true, latencyMs: 45 }); await app.flush()
   assert.match(modelTestResult(app, 'Example'), /成功|通过/)
   assert.equal(!!modelTestButton(app, 'Example').props.disabled, false)
-  assert.equal(!!app.button('测试启用模型').props.disabled, false)
+  assert.equal(!!modelBatchButton(app).props.disabled, false)
 })
 
 test('other pending model actions disable individual and batch tests until they finish', async () => {
@@ -1492,11 +1662,11 @@ test('other pending model actions disable individual and batch tests until they 
   await app.flush(); await app.clickTab('模型')
   app.button('同步在线目录').props.onClick(); await app.flush()
   assert.equal(!!modelTestButton(app, 'Example').props.disabled, true)
-  assert.equal(!!app.button('测试启用模型').props.disabled, true)
+  assert.equal(!!modelBatchButton(app).props.disabled, true)
   assert.equal(modelTestRequests(app).length, 0)
   finish({ ok: true, count: 1 }); await app.flush()
   assert.equal(!!modelTestButton(app, 'Example').props.disabled, false)
-  assert.equal(!!app.button('测试启用模型').props.disabled, false)
+  assert.equal(!!modelBatchButton(app).props.disabled, false)
 })
 
 test('unmounting a batch aborts its current request and never starts the remaining models even if that request later resolves', async () => {
@@ -1507,7 +1677,7 @@ test('unmounting a batch aborts its current request and never starts the remaini
     return new Promise((resolve) => { finish = resolve })
   })
   await app.flush(); await app.clickTab('模型')
-  app.button('测试启用模型').props.onClick(); await app.flush()
+  modelBatchButton(app).props.onClick(); await app.flush()
   assert.deepEqual(modelTestRequests(app).map((call) => JSON.parse(call.options.body)), [{ id: 'first' }])
   assert.equal(signal?.aborted, false)
   app.unmount()
@@ -1892,8 +2062,8 @@ test('login polling recovers from a temporary status request failure', async () 
   assert.equal([...app.timers.values()].filter((timer) => timer.ms === 2000).length, 0)
 })
 
-test('login refresh preserves edits made while its state response is pending and discard restores the fresh catalog', async () => {
-  let state = loggedInModels([{ ...model }]), releaseRefresh
+test('login refresh switches to the newly selected account profile without leaking the prior account draft', async () => {
+  let state = { ...loggedInModels([{ ...model }]), modelProfilesSupported: true }, releaseRefresh
   const app = pageHarness(async (path) => {
     if (path === '/state') {
       const result = structuredClone(state)
@@ -1919,10 +2089,11 @@ test('login refresh preserves edits made while its state response is pending and
   app.find((node) => node.props?.['aria-label'] === `启用 ${model.name}`).props.onChange({ target: { checked: false } })
   await app.flush()
   releaseRefresh(); await polling
-  assert.equal(app.find((node) => node.props?.['aria-label'] === `上下文长度 — ${model.name}`).props.value, 81920)
-  assert.equal(app.find((node) => node.props?.['aria-label'] === `启用 ${model.name}`).props.checked, false)
-  assert.equal(app.button('保存模型配置').props.disabled, false)
-  assert.equal(app.find((node) => node.props?.['aria-label'] === '启用 New model'), undefined, 'a refreshed catalog must not replace the current draft')
+  assert.equal(app.find((node) => node.props?.['aria-label'] === `上下文长度 — ${model.name}`).props.value, model.contextWindow)
+  assert.equal(app.find((node) => node.props?.['aria-label'] === `启用 ${model.name}`).props.checked, true)
+  assert.equal(app.button('保存模型配置').props.disabled, true)
+  assert.ok(app.find((node) => node.props?.['aria-label'] === '启用 New model'), 'the newly selected account loads its own catalog')
+  assert.match(app.text, /切回原账号可继续编辑/)
   await app.clickTab('账号')
   assert.match(app.text, /新账号/)
   await app.clickTab('模型')
@@ -2032,7 +2203,7 @@ test('composer selection changes close the popover, stop polling and ignore stal
 test('composer credit popover shows account balances, expiring points, refresh and account switching', async () => {
   let state = { ...workState(), accounts: [
     { id: 'a', label: '主账号', quota: { available: 13810.93, expiringSoon: 30.22, updatedAt: '2026-11-28T10:00:00.000Z' } },
-    { id: 'b', label: '备用账号', quota: { available: 420, windows: [], updatedAt: '2026-11-28T10:00:00.000Z' } },
+    { id: 'b', label: '备用账号', quota: { available: 420, windows: [] } },
   ], activeAccountId: 'a' }
   let refreshCount = 0, openedSettings = 0
   const app = pageHarness(async (path, options) => {
@@ -2050,24 +2221,56 @@ test('composer credit popover shows account balances, expiring points, refresh a
   assert.match(app.text, /主账号/)
   assert.match(app.text, /备用账号/)
   assert.match(app.text, /30\.22 积分即将到期/)
+  assert.match(app.text, /更新于/)
+  assert.match(app.text, /尚无余额更新时间/)
+  assert.equal(app.find((node) => node.props?.className === 'dbd-credit-account')?.props.onClick, undefined, 'account names are informational and do not trigger a desktop-account change')
   app.find((node) => node.props?.['aria-label'] === '刷新所有账号积分').props.onClick()
   await app.flush()
   assert.equal(refreshCount, 1)
-  const alternate = app.find((node) => node.props?.title === '切换到备用账号')
+  const alternate = app.find((node) => node.props?.['aria-label'] === '切换账号 — 备用账号')
   await alternate.props.onClick()
   await app.flush()
   assert.equal(state.activeAccountId, 'b')
-  assert.match(app.text, /当前选用/)
+  assert.match(app.text, /插件当前账号/)
   app.find((node) => node.props?.className === 'dbd-credit-manage').props.onClick()
   assert.equal(openedSettings, 1)
   app.unmount()
 })
 
+test('composer credit panel separates account status from explicit actions and links paused requests to recovery', async () => {
+  const retryAt = '2026-12-14T13:30:00.000Z'
+  const state = { ...workState(), accounts: [
+    { id: 'a', label: '主账号', quota: { available: 20, updatedAt: '2026-12-14T12:00:00.000Z' } },
+    { id: 'b', label: '备用账号', quota: { available: 40 }, health: { state: 'available' } },
+  ], activeAccountId: 'a', accountRequests: {
+    a: { state: 'paused', code: 'RISK_CHALLENGE', message: '需要完成官方安全验证。' },
+    b: { state: 'cooldown', code: 'REQUEST_COOLDOWN', message: '账号请求正在本地冷却。', retryAt },
+  } }
+  let openedSettings = 0
+  const app = pageHarness(async path => {
+    if (path === '/state') return structuredClone(state)
+    if (path === '/quota') return { accountId: 'a', quota: structuredClone(state.accounts[0].quota) }
+    throw new Error(path)
+  }, null, ui => ui.ComposerAccountChip({ useProjection: () => ({ next: { provider: 'doubao' } }), openSettings: () => { openedSettings++ } }))
+  onTestFinished(() => app.unmount()); await app.flush()
+  assert.match(app.textOf(app.find(node => node.props?.className === 'dbd-chip-trigger')), /主账号 · 积分 20 · 已暂停/)
+  app.find(node => node.props?.['aria-haspopup'] === 'dialog').props.onClick(); await app.flush()
+  assert.match(app.text, /模型请求已暂停.*需要完成官方安全验证/)
+  assert.match(app.text, /模型请求冷却中/)
+  assert.match(app.text, /预计 12\/14 21:30 后可手动重试/)
+  const recovery = app.find(node => node.props?.className === 'dbd-credit-recovery')
+  assert.ok(recovery)
+  recovery.props.onClick()
+  await app.flush()
+  assert.equal(openedSettings, 1)
+  assert.equal(app.find(node => node.props?.className === 'dbd-credit-pop'), undefined, 'opening recovery settings closes the compact panel')
+})
+
 test('compact model cards preserve hidden work metadata and drafts across tab changes and saves', async () => {
-  const state = { ...workState(), models: [
+  const state = loggedInModels([
     { ...model, source: 'remote', badge: '新上线 0.80x · 小额免费', tools: false, reasoning: true, reasoningLevels: [{ id: '3', name: '低', level: 3 }, { id: '8', name: '中', level: 8 }, { id: '5', name: '高', level: 5 }] },
     { ...model, id: 'plain', modelItemKey: 'plain', name: '普通模型', source: 'fallback' },
-  ] }
+  ])
   const original = structuredClone(state.models)
   let saved
   const app = pageHarness(async (path, options) => {
@@ -2080,12 +2283,17 @@ test('compact model cards preserve hidden work metadata and drafts across tab ch
   const row = (className) => card().props.children.find((node) => node?.props?.className === className)
   const heading = row('dbd-model-heading')
   const controls = heading.props.children.find((node) => node?.props?.className === 'dbd-model-controls')
-  assert.equal(app.textOf(controls), '图片输入开启思考')
+  assert.equal(app.textOf(controls), '图片开启思考')
   assert.match(app.textOf(heading), /Example新上线 0\.80x小额免费/)
   assert.match(app.textOf(row('dbd-model-meta')), /上下文预算 128K默认输出 8\.2K默认推理强度/)
-  assert.equal(row('dbd-model-tools').props.children.some((node) => node?.props?.['aria-label'] === '测试模型 — Example'), true)
-  assert.equal(heading.props.children.some((node) => node?.props?.['aria-label'] === '测试模型 — Example'), false)
-  assert.equal(app.find((node) => node.type === 'details'), undefined)
+  assert.match(app.textOf(row('dbd-model-tools')), /上下文长度.*测试模型/)
+  assert.deepEqual(Array.from(card().props.children.filter(Boolean), node => node.props.className), ['dbd-model-heading', 'dbd-model-meta', 'dbd-model-tools'])
+  const extras = () => app.find((node) => node.props?.role === 'switch' && node.props['aria-label'] === '预设与专项测试')
+  assert.equal(extras().props['aria-checked'], false)
+  extras().props.onClick(); await app.flush()
+  assert.equal(extras().props['aria-checked'], true)
+  assert.match(app.textOf(row('dbd-model-extras')), /推理预设.*测试思考/)
+  assert.equal(app.button('保存模型配置').props.disabled, true, 'showing extras does not change the model settings')
   assert.equal(app.find((node) => node.type === 'input' && node.props?.type === 'number'), undefined)
   assert.equal(app.find((node) => node.props?.className === 'dbd-model-source'), undefined)
   assert.doesNotMatch(app.textOf(card()), /更多参数|最大输出 Tokens|思考模式|Harness 工具桥接|推理能力|移除模型|在线目录|兜底目录|手动添加|Key:/)
@@ -2096,6 +2304,13 @@ test('compact model cards preserve hidden work metadata and drafts across tab ch
   const images = app.find((node) => node.props?.['aria-label'] === '图片输入 — Example')
   const plainThinking = app.find((node) => node.props?.['aria-label'] === '开启思考 — 普通模型')
   assert.equal(images.props.checked, false); assert.equal(images.props.disabled, false)
+  for (const [label, value] of [['低消耗', '3'], ['深度推理', '5'], ['日常', '8']]) {
+    app.button(label).props.onClick(); await app.flush()
+    assert.equal(effort().props.value, value, 'use catalog order even when numeric levels are not monotonic')
+  }
+  extras().props.onClick(); await app.flush()
+  assert.equal(row('dbd-model-extras'), undefined)
+  assert.equal(effort().props.value, '8', 'hiding extras preserves the preset selection')
   images.props.onChange({ target: { checked: true } }); await app.flush()
   assert.equal(app.find((node) => node.props?.['aria-label'] === '图片输入 — Example').props.checked, true)
   assert.equal(plainThinking.props.checked, false); assert.equal(plainThinking.props.disabled, true)
@@ -2161,13 +2376,14 @@ test('model cards explain subscription requirements for both legacy Pro settings
     throw new Error(path)
   })
   await app.flush(); await app.clickTab('模型')
-  const requirement = app.find((node) => node.props?.['aria-label'] === '订阅要求 — 豆包 2.1 Pro')
-  assert.match(app.textOf(requirement), /仅订阅用户可用/)
+  const requirement = app.find((node) => node.props?.id === 'dbd-model-subscription')
+  assert.match(app.textOf(requirement), /豆包 2.1 Pro、豆包 生图（Seedream） 为订阅专享模型/)
   assert.match(app.textOf(requirement), /积分余额不代表已取得订阅资格/)
-  assert.ok(app.find((node) => node.props?.['aria-label'] === '订阅要求 — 豆包 生图（Seedream）'))
-  assert.equal(app.find((node) => node.props?.['aria-label'] === '订阅要求 — 豆包 2.1 Lite'), undefined)
-  assert.equal(app.find((node) => node.props?.['aria-label'] === '启用 豆包 2.1 Pro').props.disabled, false, 'unknown account eligibility must not block explicit subscriber selection')
-  assert.match(app.text, /订阅专享/)
+  const enable = (name) => app.find((node) => node.props?.['aria-label'] === `启用 ${name}`)
+  assert.equal(enable('豆包 2.1 Pro').props['aria-describedby'], requirement.props.id)
+  assert.equal(enable('豆包 生图（Seedream）').props['aria-describedby'], requirement.props.id)
+  assert.equal(enable('豆包 2.1 Lite').props['aria-describedby'], undefined)
+  assert.equal(enable('豆包 2.1 Pro').props.disabled, false, 'unknown account eligibility must not block explicit subscriber selection')
   app.unmount()
 })
 
@@ -2332,7 +2548,9 @@ test.each(['discard', 'discover'])('%s clears an earlier model save confirmation
 
 test.each([{ checkinEnabled: false, autoCheckin: false }, { checkinEnabled: true, autoCheckin: true }, { autoCheckin: true }])('settings gate check-in controls by capability without issuing claims on render with flags %j', async (flags) => {
   assert.match(source, /run\(['"]\/checkin\/settings/)
-  assert.doesNotMatch(source, /(?:request|run)\(['"]\/checkin['"]/)
+  assert.match(source, /plan\?\.state === 'retry' && claimError/)
+  assert.match(source, /run\(['"]\/checkin\/status/)
+  assert.match(source, /run\(['"]\/checkin['"], \{ id: account\.id \}/)
   assert.match(source, /run\(['"]\/checkin\/all/)
   const state = { ...manualCheckinState(), ...flags }
   if (!Object.hasOwn(flags, 'checkinEnabled')) delete state.checkinEnabled
@@ -2482,7 +2700,7 @@ test('composer keeps refresh, switching and settings while exposing no check-in 
   assert.doesNotMatch(app.text, /签到/)
   await app.find((node) => node.props?.['aria-label'] === '刷新所有账号积分').props.onClick(); await app.flush()
   assert.match(app.text, /积分 33/)
-  await app.find((node) => node.props?.title === '切换到备用账号').props.onClick(); await app.flush()
+  await app.find((node) => node.props?.['aria-label'] === '切换账号 — 备用账号').props.onClick(); await app.flush()
   assert.match(app.text, /积分 40/)
   const poll = [...app.timers.values()].find((timer) => timer.ms === 60_000)
   await poll.fn(); await app.flush()
@@ -2642,7 +2860,7 @@ test.each(['unmount', 'another provider', 'leave and return'])('a late composer 
   onTestFinished(() => app.unmount())
   await app.flush()
   app.find((node) => node.props?.['aria-haspopup'] === 'dialog').props.onClick(); await app.flush()
-  const activate = app.find((node) => node.props?.className === 'dbd-credit-account' && node.props.title === '切换到备用账号')
+  const activate = app.find((node) => node.props?.className === 'dbd-credit-switch' && node.props['aria-label'] === '切换账号 — 备用账号')
   assert.ok(activate)
   const pending = activate.props.onClick(); await app.flush()
   assert.equal(typeof finishActivation, 'function')
@@ -3532,7 +3750,7 @@ test.each(['selection', 'session'])('model-test batches bind the session version
     return Response.json({ ok: false, error: '账号或登录会话已变化。', code: 'ACCOUNT_CHANGED' }, { status: 409 })
   })
   onTestFinished(() => app.unmount()); await app.flush(); await app.clickTab('模型')
-  const running = app.button('测试启用模型').props.onClick(); await app.flush()
+  const running = modelBatchButton(app).props.onClick(); await app.flush()
   if (change === 'selection') state.activeAccountId = 'b'
   else state.accountVersions.a = 'replacement-session-version'
   await [...app.timers.values()].find(timer => timer.ms === 60_000).fn(); await app.flush()
@@ -3551,7 +3769,7 @@ test('a mismatched model-test response stops the batch before another model requ
     return { ok: true, latencyMs: 1, accountId: 'a', accountSessionVersion: 'other-session-version' }
   })
   onTestFinished(() => app.unmount()); await app.flush(); await app.clickTab('模型')
-  await app.button('测试启用模型').props.onClick(); await app.flush()
+  await modelBatchButton(app).props.onClick(); await app.flush()
   assert.equal(modelTestRequests(app).length, 1)
   assert.match(app.text, /测试已停止/)
 })
@@ -3572,7 +3790,7 @@ test('a model-test batch pins revision zero, stops after a conflict and adopts t
     return { ok: true, latencyMs: 2 }
   })
   onTestFinished(() => app.unmount()); await app.flush(); await app.clickTab('模型')
-  await app.button('测试启用模型').props.onClick(); await app.flush()
+  await modelBatchButton(app).props.onClick(); await app.flush()
   const binding = { accountId: 'a', accountSessionVersion: 'session-v1' }
   assert.deepEqual(calls, [{ id: 'first', ...binding, expectedRevision: 0 }, { id: 'second', ...binding, expectedRevision: 0 }])
   assert.match(app.text, /测试已停止.*模型配置.*剩余模型未发送/)
@@ -3629,4 +3847,128 @@ test('explicit plugin theme reaches settings, chip and portal roots, and replace
   const main = app.find((node) => node.type === 'main' && node.props?.className === 'dbd')
   assert.ok(main)
   assert.equal(main.props['data-dbd-theme'], 'dark')
+})
+
+test('profiles isolate drafts, restore the original one and bind its save to the selected account', async () => {
+  const state = { ...manualCheckinState(), modelProfilesSupported: true, modelRevision: 1 }
+  const saves = []
+  const app = modelPageHarness(state, (path, options) => {
+    if (path === '/accounts/check') return { ok: true, checks: [] }
+    assert.equal(path, '/models/save')
+    const body = JSON.parse(options.body)
+    saves.push(body)
+    state.models = body.models
+    return { ok: true, modelRevision: ++state.modelRevision }
+  })
+  onTestFinished(() => app.unmount()); await app.flush(); await app.clickTab('模型')
+  const enabled = () => app.find(node => node.props?.['aria-label'] === '启用 Example')
+  const poll = [...app.timers.values()].find(timer => timer.ms === 60_000).fn
+  enabled().props.onChange({ target: { checked: false } }); await app.flush()
+  state.activeAccountId = 'b'; state.modelRevision++
+  await poll(); await app.flush()
+  assert.match(app.text, /按账号保存 · 备用账号/)
+  assert.equal(enabled().props.checked, true)
+  assert.equal(app.button('保存模型配置').props.disabled, true)
+  state.activeAccountId = 'a'; state.modelRevision++
+  await poll(); await app.flush()
+  assert.match(app.text, /按账号保存 · 主账号/)
+  assert.equal(enabled().props.checked, false)
+  await app.button('保存模型配置').props.onClick(); await app.flush()
+  assert.equal(saves.length, 1)
+  assert.equal(saves[0].expectedAccountId, 'a')
+  assert.equal(saves[0].expectedRevision, 3)
+})
+
+test('profile conflicts caused by changing the selected account never offer merging into the other account', async () => {
+  const state = { ...manualCheckinState(), modelProfilesSupported: true, modelRevision: 7 }
+  const app = modelPageHarness(state, path => {
+    if (path === '/accounts/check') return { ok: true, checks: [] }
+    assert.equal(path, '/models/save')
+    state.activeAccountId = 'b'; state.modelRevision++
+    return Response.json({ ok: false, error: '当前账号已切换', code: 'MODEL_CONFIG_CONFLICT' }, { status: 409 })
+  })
+  onTestFinished(() => app.unmount()); await app.flush(); await app.clickTab('模型')
+  app.find(node => node.props?.['aria-label'] === '启用 Example').props.onChange({ target: { checked: false } }); await app.flush()
+  await app.button('保存模型配置').props.onClick(); await app.flush()
+  assert.match(app.text, /按账号保存 · 备用账号/)
+  assert.equal(app.button('把本地改动合并到最新配置'), undefined)
+  assert.equal(app.button('保存模型配置').props.disabled, true)
+})
+
+test('model tests use explicit probes, reject invalid generated images and exclude image generation from batches', async () => {
+  const state = loggedInModels([{ ...model, images: true, reasoning: true }, { ...model, id: 'image-gen', name: '生图' }])
+  const calls = []
+  let images = ['http://cdn.byteimg.com/x', 'https://cdn.byteimg.com:8443/x', 'https://cdn.byteimg.com/', 'https://cdn.byteimg.com/' + 'x'.repeat(8192), 'https://cdn.example.invalid/x', 'https://user@cdn.byteimg.com/x']
+  const app = modelPageHarness(state, (path, options) => {
+    if (path === '/accounts/check') return { ok: true, checks: [] }
+    assert.equal(path, '/models/test')
+    const body = JSON.parse(options.body)
+    calls.push(body)
+    return { ok: true, capability: body.capability || 'text', reasoningVisible: false, images: images.map(url => ({ url })) }
+  })
+  onTestFinished(() => app.unmount()); await app.flush(); await app.clickTab('模型')
+  assert.equal(app.textOf(modelBatchButton(app)), '测试 1 个文本模型')
+  app.find(node => node.props?.['aria-label'] === '预设与专项测试').props.onClick(); await app.flush()
+  for (const label of ['测试 1 个文本模型', '测试图片输入', '测试思考', '试生成图片']) {
+    app.button(label).props.onClick(); await app.flush()
+    assert.equal(app.find(node => node.type === 'img'), undefined)
+  }
+  assert.match(modelTestResult(app, '生图'), /未返回有效/)
+  assert.match(modelTestResult(app, model.name), /未返回可见思考/)
+  images = ['https://cdn.byteimg.com/preview.png?token=demo']
+  app.button('重测').props.onClick(); await app.flush()
+  assert.match(modelTestResult(app, '生图'), /生图通过/)
+  const img = app.find(node => node.type === 'img')
+  assert.equal(img.props.referrerPolicy, 'no-referrer')
+  assert.equal(img.props.src, images[0])
+  assert.deepEqual(calls, [{ id: model.id }, { id: model.id, capability: 'image-input' }, { id: model.id, capability: 'reasoning' }, { id: 'image-gen', capability: 'image-generation' }, { id: 'image-gen', capability: 'image-generation' }])
+})
+
+test('stopping a text batch waits for the current request and never sends the next one', async () => {
+  const state = loggedInModels([model, { ...model, id: 'other', name: '后续模型' }])
+  let release
+  const app = modelPageHarness(state, path => {
+    if (path === '/accounts/check') return { ok: true, checks: [] }
+    assert.equal(path, '/models/test')
+    return new Promise(resolve => { release = resolve })
+  })
+  onTestFinished(() => app.unmount()); await app.flush(); await app.clickTab('模型')
+  modelBatchButton(app).props.onClick(); await app.flush()
+  modelBatchButton(app).props.onClick(); await app.flush()
+  assert.equal(modelBatchButton(app).props.disabled, true)
+  release({ ok: true, latencyMs: 10 }); await app.flush()
+  assert.equal(modelTestRequests(app).length, 1)
+  assert.match(modelTestResult(app, model.name), /测试通过/)
+  assert.match(modelTestResult(app, '后续模型'), /未测试/)
+})
+
+test.each([['already', '今日已签'], ['unavailable', '暂无活动']])('a newer read-only %s observation replaces stale check-in errors in both row and summary', async (status, label) => {
+  const state = { ...manualCheckinState(), checkinPlans: { a: { state: 'done' } } }
+  const date = checkinDay()
+  state.accounts[0].checkin = { date, status: 'error', message: '提交结果待核对。', checkedAt: new Date(Date.now() - 1000).toISOString() }
+  state.accounts[0].checkinCheck = { date, status, checkedAt: new Date().toISOString() }
+  const app = modelPageHarness(state)
+  onTestFinished(() => app.unmount()); await app.flush()
+  assert.match(app.textOf(app.find(node => node.props?.className === 'dbd-checkin-summary')), new RegExp(label + ' 1 个'))
+  assert.equal(app.textOf(app.find(node => node.props?.className === 'dbd-checkin-pill')), label)
+  assert.doesNotMatch(app.text, /提交结果待核对|重试签到/)
+})
+
+test('first-use guide checks the connection after an explicitly confirmed desktop sync and waits for the user to test text', async () => {
+  const state = { ...loggedInModels([model]), desktopAccountSwitchSupported: true, accountSwitchSupported: false }
+  state.accounts[0].health = { state: 'error', checkedAt: new Date().toISOString() }
+  const calls = []
+  const app = modelPageHarness(state, (path, options) => {
+    calls.push({ path, body: JSON.parse(options.body) })
+    if (path === '/accounts/activate') return { ok: true, desktopSynced: true }
+    if (path === '/accounts/check') state.accounts[0].health.state = 'available'
+    return { ok: true }
+  })
+  onTestFinished(() => app.unmount()); await app.flush()
+  await app.button('同步豆包并检查').props.onClick(); await app.flush()
+  assert.deepEqual(calls, [{ path: '/accounts/activate', body: { id: 'a', syncDesktop: true } }, { path: '/accounts/check', body: { id: 'a' } }])
+  assert.match(app.text, /可能消耗工作额度/)
+  app.button('验证首个文本模型').props.onClick(); await app.flush()
+  assert.deepEqual(calls[2], { path: '/models/test', body: { id: model.id } })
+  assert.equal(app.find(node => node.props?.['aria-label'] === '首次使用引导'), undefined)
 })

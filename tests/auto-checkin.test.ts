@@ -19,7 +19,7 @@ function deferred<T>() {
 }
 async function flush() { for (let i = 0; i < 40; i++) await Promise.resolve() }
 async function until(check: () => boolean) { for (let i = 0; i < 100 && !check(); i++) await Promise.resolve(); assert.ok(check(), 'expected the offline operation to reach its next stage') }
-function fixture(t: TestContext, count = 2, options: { enabled?: boolean; perform?: (input: BrowserOptions) => Promise<BrowserResult>; createLogin?: ServiceOptions['createLogin'] } = {}) {
+function fixture(t: TestContext, count = 2, options: { enabled?: boolean; perform?: (input: BrowserOptions) => Promise<BrowserResult>; status?: ServiceOptions['checkinStatusBrowser']; createLogin?: ServiceOptions['createLogin'] } = {}) {
   if (!vi.isFakeTimers()) {
     vi.useFakeTimers({ toFake: ['Date'], now: new Date('2026-12-03T01:00:00Z') })
     t.onTestFinished(() => { vi.useRealTimers() })
@@ -33,7 +33,7 @@ function fixture(t: TestContext, count = 2, options: { enabled?: boolean; perfor
   const calls: BrowserOptions[] = []
   let active = 0, maxActive = 0, nodeClaims = 0
   const service = new DockService({
-    store: new DockStore(directory), createLogin: options.createLogin,
+    store: new DockStore(directory), createLogin: options.createLogin, checkinStatusBrowser: options.status,
     checkinBrowser: async input => {
       calls.push(input); active++; maxActive = Math.max(active, maxActive)
       try { return await (options.perform?.(input) ?? Promise.resolve(success())) }
@@ -432,13 +432,35 @@ test('an upstream failure before forwarding remains eligible for a bounded autom
 })
 
 test.for(['CHECKIN_UNCONFIRMED','CHECKIN_REWARD_FAILED'] as const)('a manual status-query failure cannot downgrade an existing %s barrier',async(code,t)=>{
- const f=fixture(t,1,{perform:async()=>{throw new AuthError('offline query failed','CHECKIN_UPSTREAM_ERROR',502)}})
+ const f=fixture(t,1,{status:async()=>{throw new AuthError('offline query failed','CHECKIN_UPSTREAM_ERROR',502)}})
  f.store.mutate(d=>{d.checkins[f.accounts[0].id]={date:checkinDate(),checkedAt:new Date().toISOString(),status:'error',code,attempts:2}})
- await assert.rejects(f.service.dispatch('POST','/checkin',{id:f.accounts[0].id}),(error:{code?:string})=>error.code===code)
+ const query=await f.service.dispatch('POST','/checkin/status',{id:f.accounts[0].id})
+ assert.equal((query.checkinCheck as {status:string}).status,'error')
  assert.equal(f.store.snapshot().checkins[f.accounts[0].id].code,code)
- assert.equal(f.store.snapshot().checkins[f.accounts[0].id].attempts,3)
+ assert.equal(f.store.snapshot().checkins[f.accounts[0].id].attempts,2)
+ await assert.rejects(f.service.dispatch('POST','/checkin',{id:f.accounts[0].id}),(error:{code?:string})=>error.code==='CHECKIN_REVIEW_REQUIRED')
  await f.service.dispatch('POST','/checkin/settings',{enabled:true});await f.service.runAutoCheckin()
- assert.equal(f.calls.length,1)
+ assert.equal(f.calls.length,0)
+})
+
+test('an unknown pre-submit error waits for a read-only pending confirmation before manual retry',async t=>{
+ let claims=0
+ const f=fixture(t,1,{status:async()=>({status:'pending'}),perform:async()=>{if(claims++===0)throw new Error('unknown offline failure');return success()}})
+ const id=f.accounts[0].id
+ await assert.rejects(f.service.dispatch('POST','/checkin',{id}))
+ assert.equal(f.store.snapshot().checkins[id].code,'UPSTREAM_ERROR')
+ assert.equal(f.service.state().checkinPlans[id].state,'review')
+ await f.service.dispatch('POST','/checkin/settings',{enabled:true});await f.service.runAutoCheckin()
+ assert.equal(f.calls.length,1,'an unknown error is never automatically retried')
+ assert.equal(f.store.snapshot().checkins[id].attempts,1)
+ vi.advanceTimersByTime(1)
+ const query=await f.service.dispatch('POST','/checkin/status',{id})
+ assert.equal((query.checkinCheck as {status:string}).status,'pending')
+ assert.equal(f.service.state().checkinPlans[id].state,'retry')
+ const retried=await f.service.dispatch('POST','/checkin',{id})
+ assert.equal((retried.checkin as {status:string}).status,'success')
+ assert.equal(f.store.snapshot().checkins[id].attempts,2)
+ assert.equal(f.calls.length,2)
 })
 
 test.for(['already', 'unavailable'] as const)('a queued manual browser starting after midnight records %s on the new Beijing day', async (status, t) => {
@@ -507,4 +529,72 @@ test('a manual waiter after midnight cannot replay an unconfirmed submission fro
   const checkin = f.store.snapshot().checkins[id]
   assert.equal(checkin.date, '2026-12-04')
   assert.equal(checkin.code, 'CHECKIN_UNCONFIRMED')
+})
+
+test('a status read that started before a claim cannot release the later submission barrier', async t => {
+  const read = deferred<{ status: 'pending' }>()
+  let reading = false
+  const f = fixture(t, 1, {
+    status: async () => { reading = true; return read.promise },
+    perform: async input => { input.onClaimSubmitted!(); throw new Error('unconfirmed') },
+  })
+  const id = f.accounts[0].id
+  const query = f.service.dispatch('POST', '/checkin/status', { id })
+  await until(() => reading)
+  const claim = assert.rejects(f.service.dispatch('POST', '/checkin', { id }), { code: 'CHECKIN_UNCONFIRMED' })
+  await flush()
+  assert.equal(f.calls.length, 0)
+  vi.advanceTimersByTime(100)
+  read.resolve({ status: 'pending' })
+  await Promise.all([query, claim])
+  assert.equal(f.service.state().checkinPlans[id].state, 'review')
+  await assert.rejects(f.service.dispatch('POST', '/checkin', { id }), { code: 'CHECKIN_REVIEW_REQUIRED' })
+  assert.equal(f.calls.length, 1)
+})
+
+test('a batch reports confirmed and unavailable rows, omits unsafe retries and only dispatches pending accounts', async t => {
+  const f = fixture(t, 5)
+  const [done, review, blocked, pending, unavailable] = f.accounts
+  const stamp = { date: checkinDate(), checkedAt: new Date().toISOString() }
+  f.store.mutate(s => {
+    s.checkins[done.id] = { ...stamp, status: 'success', reward: 10 }
+    s.checkins[review.id] = { ...stamp, status: 'error', code: 'CHECKIN_UNCONFIRMED' }
+    s.checkins[blocked.id] = { ...stamp, status: 'error', code: 'UNRECOGNIZED_FAILURE' }
+    s.checkinChecks[unavailable.id] = { ...stamp, status: 'unavailable' }
+  })
+  const result = await f.service.dispatch('POST', '/checkin/all')
+  assert.deepEqual(f.calls.map(c => c.expectedUserId), [pending.identity!.userId])
+  const rows = result.results as {accountId:string; checkin:{status:string}}[]
+  assert.deepEqual(rows.map(r => [r.accountId, r.checkin.status]), [[done.id, 'already'], [pending.id, 'success'], [unavailable.id, 'unavailable']])
+  assert.equal(result.reviewCount, 1)
+  assert.equal(result.blockedCount, 1)
+  assert.equal(result.skipped, 1)
+  vi.advanceTimersByTime(2 * 60 * 60 * 1000)
+  await f.service.dispatch('POST', '/checkin/settings', { enabled: true })
+  await f.service.runAutoCheckin()
+  assert.equal(f.calls.length, 1)
+})
+
+test('a fresh read after a submitted-but-unconfirmed claim enables only the manual retry', async t => {
+  let forwarded = 0
+  const f = fixture(t, 1, {
+    status: async () => ({ status: 'pending' }),
+    perform: async input => {
+      input.onClaimSubmitted!()
+      if (++forwarded === 1) throw new Error('offline unconfirmed')
+      return success()
+    },
+  })
+  const id = f.accounts[0].id
+  await assert.rejects(f.service.dispatch('POST', '/checkin', { id }), { code: 'CHECKIN_UNCONFIRMED' })
+  assert.equal((await f.service.dispatch('POST', '/checkin/all')).reviewCount, 1)
+  vi.advanceTimersByTime(2 * 60 * 60 * 1000)
+  assert.equal((await f.service.dispatch('POST', '/checkin/status', { id })).confirmedPending, true)
+  assert.equal(f.service.state().checkinPlans[id].state, 'retry')
+  await f.service.dispatch('POST', '/checkin/settings', { enabled: true })
+  await f.service.runAutoCheckin()
+  assert.equal(forwarded, 1)
+  await f.service.dispatch('POST', '/checkin', { id })
+  assert.equal(forwarded, 2)
+  assert.equal(f.service.state().checkinPlans[id].state, 'done')
 })

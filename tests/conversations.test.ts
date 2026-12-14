@@ -86,6 +86,93 @@ test('request modes survive memory and file reload without rewriting legacy bind
   assert.ok(!Object.hasOwn(restored.get('legacy', account)!, 'requestMode'))
 })
 
+test.each(['memory', 'file'] as const)('%s tracks the most recently accepted account owner without persisting conversation bodies', kind => {
+  const directory = scratch(), store = kind === 'file' ? new FileConversationStore(directory) : new MemoryConversationStore()
+  const other = { ...account, id: 'account-two', identity: { userId: 'user-two' } }
+  store.set('shared-session', account, { conversationId: 'account-one-thread' })
+  assert.equal(store.getActiveAccountId?.('shared-session'), account.id)
+  store.set('unrelated-session', account, { conversationId: 'unrelated-thread' })
+  store.set('shared-session', other, { conversationId: 'account-two-thread' })
+  assert.equal(store.getActiveAccountId?.('shared-session'), other.id)
+  if (kind === 'file') {
+    const persisted = readFileSync(join(directory, 'conversation-bindings.json'), 'utf8')
+    assert.equal(persisted.includes('account-one-thread'), true)
+    assert.equal(persisted.includes('account-two-thread'), true)
+    assert.equal(persisted.includes('private-cookie'), false)
+    assert.equal(new FileConversationStore(directory).getActiveAccountId?.('shared-session'), other.id)
+  }
+})
+
+test.each(['memory', 'file'] as const)('%s retains only the latest source when removing an account and its cursors', kind => {
+  const directory = scratch()
+  const store = kind === 'file' ? new FileConversationStore(directory) : new MemoryConversationStore()
+  const other = { ...account, id: 'account-two', identity: { userId: 'user-two' } }
+  store.set('only', account, value)
+  store.set('shared', other, { conversationId: 'earlier' })
+  store.set('shared', account, value)
+  store.set('unrelated', account, value)
+  store.set('unrelated', other, { conversationId: 'newer' })
+  store.forgetAccount(account.id)
+  store.forgetAccount(account.id)
+  store.clearContextCache()
+  const restored = kind === 'file' ? new FileConversationStore(directory) : store
+  for (const sessionId of ['only', 'shared', 'unrelated']) assert.equal(restored.get(sessionId, account), undefined)
+  assert.equal(restored.getActiveAccountId('only'), account.id)
+  assert.equal(restored.getActiveAccountId('shared'), account.id)
+  assert.equal(restored.getActiveAccountId('unrelated'), other.id)
+  assert.equal(restored.getActiveAccountId('never-used'), undefined)
+  assert.equal(restored.get('shared', other)?.conversationId, 'earlier')
+  restored.forgetAccount(other.id)
+  assert.equal(restored.getActiveAccountId('shared'), account.id, 'retiring an older account cannot change the source')
+  if (restored instanceof FileConversationStore) {
+    assert.deepEqual(JSON.parse(readFileSync(restored.file, 'utf8')), {
+      version: 2, bindings: [], historyOwners: { only: account.id, shared: account.id, unrelated: other.id },
+    })
+  }
+})
+
+test('a lost cursor preserves the source until a replacement is committed, including across reloads', t => {
+  const directory = scratch(t), store = new FileConversationStore(directory)
+  const other = { ...account, id: 'account-two', identity: { userId: 'user-two' } }
+  const sessionId = '原会话'
+  store.set(sessionId, account, value)
+  store.forget(sessionId, account)
+  store.forgetAccount(account.id)
+  store.reserve(sessionId, other)()
+  const restored = new FileConversationStore(directory)
+  assert.equal(restored.getActiveAccountId(sessionId), account.id)
+  assert.equal(restored.get(sessionId, account), undefined)
+  const saved = readFileSync(restored.file, 'utf8')
+  rmSync(restored.file)
+  mkdirSync(restored.file)
+  assert.throws(() => restored.set(sessionId, other, value))
+  assert.equal(restored.getActiveAccountId(sessionId), account.id)
+  rmSync(restored.file, { recursive: true })
+  writeFileSync(restored.file, saved)
+  restored.set(sessionId, other, value)
+  assert.equal(new FileConversationStore(directory).getActiveAccountId(sessionId), other.id)
+  assert.equal(JSON.parse(readFileSync(restored.file, 'utf8')).version, 1)
+  assert.ok(!readFileSync(restored.file, 'utf8').includes(account.id))
+})
+
+test('retiring the sole owner frees a full store’s final cursor slot and retains the source', t => {
+  const directory = scratch(t), file = join(directory, 'conversation-bindings.json')
+  const rows = Array.from({ length: 4096 }, (_, index) => ({
+    sessionId: 'session-' + index, accountId: index ? 'kept' : account.id, conversation: { conversationId: 'cursor-' + index },
+  }))
+  writeFileSync(file, JSON.stringify({ version: 1, bindings: rows }))
+  const store = new FileConversationStore(directory)
+  store.forgetAccount(account.id)
+  const other = { ...account, id: 'kept' }
+  const release = store.reserve('brand-new', other)
+  store.set('brand-new', other, value)
+  release()
+  const restored = new FileConversationStore(directory)
+  assert.equal(restored.getActiveAccountId('session-0'), account.id)
+  assert.equal(restored.get('brand-new', other)?.conversationId, value.conversationId)
+  assert.throws(() => restored.reserve('extra', other), /保存上限/)
+})
+
 test.each([
   { conversationId: '' }, { conversationId: '0' }, { conversationId: ' private-cookie ' }, { conversationId: 'line\nbreak' },
   { conversationId: 'x'.repeat(257) }, { conversationId: 123 }, { conversationId: 'valid', sectionId: '' },
@@ -120,6 +207,11 @@ test('opaque owner keys are bounded and cursors accept zero and safe integer bou
 test.each([
   '{',
   JSON.stringify({ version: 2, bindings: [] }),
+  JSON.stringify({ version: 1, bindings: [], historyOwners: { session: account.id } }),
+  JSON.stringify({ version: 2, bindings: [], historyOwners: { 'invalid session': account.id } }),
+  JSON.stringify({ version: 2, bindings: [], historyOwners: { session: '' } }),
+  JSON.stringify({ version: 2, bindings: [], historyOwners: { session: { accountId: account.id } } }),
+  JSON.stringify({ version: 3, bindings: [], historyOwners: { session: account.id } }),
   JSON.stringify({ version: 1, bindings: {} }),
   JSON.stringify({ version: 1, bindings: [{ sessionId: 'session', accountId: account.id, conversation: { conversationId: '0' } }] }),
   JSON.stringify({ version: 1, bindings: [{ sessionId: 'session', accountId: account.id, userId: 123, conversation: { conversationId: 'valid' } }] }),

@@ -94,11 +94,13 @@ test.skipIf(process.platform === 'win32')('key loss preserves original bytes and
   const first = original.saveSession(session, { userId: 'first-private-user-id' }, '第一个账号', 'browser')
   const firstCreatedAt = original.account(first.id)?.createdAt
   const second = original.saveSession({ ...session, cookie: 'sessionid=synthetic-second-secret' }, { userId: 'second-private-user-id' }, '第二个账号', 'manual')
-  original.mutate(draft => { draft.models = [model]; draft.autoCheckin = true })
+  const profiles = { [first.id]: [{ ...model, enabled: false }], [second.id]: [] }
+  original.mutate(draft => { draft.models = [model]; draft.modelProfiles = profiles; draft.autoCheckin = true })
   const bytes = readFileSync(original.file), keyFile = join(directory, 'credentials.key')
   rmSync(keyFile)
   const recovered = new DockStore(directory), summary = recovered.credentialRecovery()!
   assert.equal(recovered.snapshot().accounts.length, 0)
+  assert.deepEqual(recovered.snapshot().modelProfiles, profiles)
   assert.deepEqual(recovered.snapshot().models, [model]); assert.equal(recovered.snapshot().autoCheckin, true)
   assert.equal(existsSync(keyFile), false)
   assert.equal(summary.accountCount, 2); assert.equal(summary.pendingBackup, false)
@@ -115,6 +117,7 @@ test.skipIf(process.platform === 'win32')('key loss preserves original bytes and
   assert.equal(recovered.account(first.id)?.label, '第一个账号'); assert.equal(recovered.account(first.id)?.createdAt, firstCreatedAt)
   assert.deepEqual(recovered.credentialRecovery()?.accounts, [{ id: second.id, label: '第二个账号' }])
   assert.equal(new DockStore(directory).account(first.id)?.session.cookie, 'sessionid=synthetic-renewed-secret')
+  assert.deepEqual(new DockStore(directory).snapshot().modelProfiles, profiles)
   assert.deepEqual(readFileSync(backup), bytes, 'successful re-login must not alter the original quarantine')
 })
 

@@ -167,7 +167,7 @@ test('large valid catalogs remain editable over HTTP without raising unrelated r
     const payload = { expectedRevision: f.service.state().modelRevision, models }
     assert.ok(Buffer.byteLength(JSON.stringify(payload)) > 128 * 1024)
     assert.equal((await post(http.url + '/models/save', payload)).status, 200)
-    assert.equal(new DockStore(f.directory).snapshot().models.length, models.length)
+    assert.equal(new DockStore(f.directory).snapshot().modelProfiles?.[f.account.id]?.length, models.length)
     assert.equal((await post(http.url + '/activities/clear', payload)).status, 413)
   } finally { await http.close(); await f.close() }
 })
