@@ -57,6 +57,8 @@ test.for(['login', 'import'] as const)('same-user %s preserves review outcomes a
 test('a manual retry failing before submission cannot erase an earlier uncertain claim', async t => {
   const f = fixture(t, async () => { throw new Error('offline failure before another submission') })
   f.store.mutate(state => { state.checkins[f.account.id] = { date: checkinDate(), checkedAt: new Date().toISOString(), status: 'error', code: 'CHECKIN_UNCONFIRMED', attempts: 1 } })
-  await assert.rejects(f.service.dispatch('POST', '/checkin', { id: f.account.id }), error => publicError(error).code === 'CHECKIN_UNCONFIRMED')
+  await assert.rejects(f.service.dispatch('POST', '/checkin', { id: f.account.id }), error => publicError(error).code === 'CHECKIN_REVIEW_REQUIRED')
+  assert.equal(f.service.state().checkinPlans[f.account.id].state, 'review')
+  assert.deepEqual(f.store.snapshot('checkins').checkins[f.account.id], { date: checkinDate(), checkedAt: new Date().toISOString(), status: 'error', code: 'CHECKIN_UNCONFIRMED', attempts: 1 })
   assert.equal(f.store.snapshot('checkins').checkins[f.account.id].code, 'CHECKIN_UNCONFIRMED')
 })

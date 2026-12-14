@@ -5,6 +5,7 @@ import{tmpdir}from'node:os'
 import{join}from'node:path'
 import{createServer}from'node:http'
 import{DockStore}from'../src/store.js'
+import{AuthError}from'../src/auth.js'
 import{DockService,checkinDate,publicError,ROUTE_PREFIX}from'../src/service.js'
 import{handleHttp,ROUTES}from'../src/http.js'
 import{CheckinRequestError,DoubaoError,WorkRiskDiagnosticError,type DoubaoClient}from'../src/doubao/client.js'
@@ -58,6 +59,36 @@ test('settings theme defaults to auto and preserves explicit light or dark', asy
  assert.equal(service.state().theme,'dark')
  const auto=new DockService({store,checkinStatusBrowser:async()=>({status:'pending'})})
  assert.equal(auto.state().theme,'auto')
+})
+
+test('history transfer confirmation is exposed without session IDs and requires explicit one-shot approval', async t => {
+ const{service,store}=setup(t)
+ const first=store.saveSession(session,{userId:'history-owner-a'},'A','browser')
+ const secondId=store.saveSession({...session,cookie:'sessionid=history-owner-b'},{userId:'history-owner-b'},'B','manual').id
+ const second=store.account(secondId)!
+ const sourceHistory='private-host-conversation-id'
+ const request=service.historyTransfers.authorize(sourceHistory,first.id,second)
+ assert.equal(request.allowed,false)
+ const state=service.state() as {historyTransfers:Array<{id:string;fromAccountId:string;toAccountId:string;approved:boolean}>}
+ assert.equal(state.historyTransfers.length,1)
+ assert.equal(state.historyTransfers[0]?.fromAccountId,first.id)
+ assert.equal(state.historyTransfers[0]?.toAccountId,second.id)
+ assert.equal(JSON.stringify(state).includes(sourceHistory),false)
+ assert.equal(JSON.stringify(state).includes('private-test-cookie'),false)
+ const denied=await service.dispatch('POST','/conversations/transfer',{id:request.requestId,allow:false})
+ assert.equal((denied.historyTransfers as unknown[]).length,0)
+ const retry=service.historyTransfers.authorize(sourceHistory,first.id,second)
+ assert.equal(retry.allowed,false)
+ const approved=await service.dispatch('POST','/conversations/transfer',{id:retry.requestId,allow:true})
+ assert.equal((approved.historyTransfers as Array<{approved:boolean}>)[0]?.approved,true)
+ assert.equal(service.historyTransfers.authorize(sourceHistory,first.id,second).allowed,true)
+ assert.equal(service.historyTransferState().length,0)
+ assert.ok(ROUTES.includes('/conversations/transfer'))
+  await assert.rejects(service.dispatch('POST','/conversations/transfer',{id:retry.requestId,allow:true}),error=>{
+  assert.equal((error as {status:number}).status,409)
+  assert.equal((error as {code:string}).code,'HISTORY_TRANSFER_EXPIRED')
+  return true
+ })
 })
 test('invalid operations preserve settings and unknown model tests are blocked before upstream calls',async t=>{
  const{service}=setup(t)
@@ -119,7 +150,7 @@ test('catalog refresh preserves a large saved context budget across reloads',asy
  await service.dispatch('POST','/models/save',{expectedRevision:service.state().modelRevision,models:[{...model,contextWindow:512000}]})
  await service.dispatch('POST','/models/discover',{})
  assert.equal(service.getModels()[0].contextWindow,512000)
- assert.equal(new DockStore(store.directory).snapshot().models[0].contextWindow,512000)
+ assert.equal(new DockStore(store.directory).snapshot().modelProfiles?.[store.snapshot('activeAccountId').activeAccountId!]?.[0].contextWindow,512000)
 })
 test('catalog refresh preserves image input by literal model key and leaves new models disabled for images',async t=>{
  const dir=mkdtempSync(join(tmpdir(),'doubao-model-images-'));t.onTestFinished(()=>rmSync(dir,{recursive:true,force:true}))
@@ -136,7 +167,7 @@ test('catalog refresh preserves image input by literal model key and leaves new 
  assert.equal(models.find(row=>row.modelItemKey==='5'&&row.id!=='image-gen')?.images,true)
  assert.equal(models.find(row=>row.id==='new-text-model')?.images,false)
  assert.equal(models.find(row=>row.id==='image-gen')?.images,false)
- assert.equal(new DockStore(dir).snapshot().models.find(row=>row.id==='changed-catalog-id')?.images,true)
+ assert.equal(new DockStore(dir).snapshot().modelProfiles?.[store.snapshot('activeAccountId').activeAccountId!]?.find(row=>row.id==='changed-catalog-id')?.images,true)
 })
 test('HTTP rejects cross-site writes, malformed JSON and unsupported methods',async t=>{
  const{service}=setup(t),server=createServer((req,res)=>{void handleHttp(service,req,res)})
@@ -576,11 +607,11 @@ test('automatic check-in handles newly added accounts and skips completed accoun
  await service.runAutoCheckin();assert.equal(calls.length,4)
 })
 
-test('automatic check-in backs off failed requests and caps same-day retries',async t=>{
+test('automatic check-in backs off known transient failures and caps same-day retries',async t=>{
  const start=new Date('2026-11-29T01:00:00Z').getTime()
  vi.useFakeTimers({toFake:['Date'],now:start})
  t.onTestFinished(()=>{vi.useRealTimers()})
- const{store,service,calls}=checkinSetup(t,async()=>{throw new Error('transient sensitive upstream failure')})
+ const{store,service,calls}=checkinSetup(t,async()=>{throw new AuthError('transient upstream failure','CHECKIN_UPSTREAM_ERROR',502)})
  store.saveSession(session,{userId:'retry-checkin'},'暂时失败','browser');store.mutate(d=>{d.autoCheckin=true})
  await service.runAutoCheckin();await service.runAutoCheckin();assert.equal(calls.length,1)
  vi.setSystemTime(start+59*60_000);await service.runAutoCheckin();assert.equal(calls.length,1)

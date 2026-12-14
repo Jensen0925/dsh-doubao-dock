@@ -113,7 +113,8 @@ window.__ModuleLoader__.load({
 .dbd-btn-danger{color:var(--dbd-error)}
 .dbd-notice{display:flex;align-items:flex-start;gap:10px;background:var(--dbd-wash);border:1px solid color-mix(in srgb,var(--dbd-accent) 17%,transparent);padding:13px 15px;border-radius:9px;color:var(--dbd-accent);font-size:12px;margin-bottom:20px}
 .dbd-notice strong{display:block;font-weight:600;margin-bottom:2px}
-.dbd-notice p{color:var(--dbd-muted)}
+.dbd-notice p{color:var(--dbd-secondary)}
+.dbd-notice,.dbd-model-profile{overflow-wrap:anywhere}
 .dbd-notice svg{margin-top:2px}
 .dbd-notice-warning{background:var(--dbd-warning-bg);border-color:var(--dbd-warning-line);color:var(--dbd-warning)}
 .dbd-flash{display:flex;align-items:center;gap:9px;border-radius:8px;padding:11px 13px;margin-bottom:18px;background:var(--dbd-wash);color:var(--dbd-accent);font-size:12px}
@@ -168,10 +169,6 @@ window.__ModuleLoader__.load({
 .dbd input.dbd-model-check{width:16px;height:16px;min-height:16px;flex:none;margin:0;padding:0;accent-color:var(--dbd-accent);cursor:pointer}
 .dbd input.dbd-model-check:disabled{cursor:not-allowed;opacity:.6}
 .dbd-model-tags{display:flex;align-items:center;gap:6px;flex-wrap:wrap;margin:12px 0 0 28px}
-.dbd-model details{margin:11px 0 0 28px}
-.dbd-model summary{color:var(--dbd-muted);font-size:11px;cursor:pointer;list-style:none}
-.dbd-model summary:before{content:"\uFF0B ";font-size:12px}
-.dbd-model details[open] summary:before{content:"\u2212 "}
 .dbd-model-fields{padding-top:14px;display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px}
 .dbd-field{display:flex;flex-direction:column;gap:6px;font-size:12px;color:var(--dbd-ink)}
 .dbd-field span{font-size:11px;color:var(--dbd-muted)}
@@ -218,7 +215,7 @@ window.__ModuleLoader__.load({
 @keyframes dbd-loading{to{background-position:-200% 0}}
 @keyframes dbd-spin{to{transform:rotate(360deg)}}
 .dbd .dbd-model-heading{justify-content:space-between;flex-wrap:wrap;gap:10px 16px}
-.dbd-model-name{display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0;flex:1}
+.dbd-model-name{display:flex;align-items:center;gap:9px;flex-wrap:wrap;min-width:0;flex:1 1 auto}
 .dbd-model-name .dbd-model-title{flex:0 1 auto}
 .dbd-model-controls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-left:auto}
 .dbd-model-flag{display:inline-flex;align-items:center;gap:5px;padding:3px 7px;border:1px solid var(--dbd-line);border-radius:6px;color:var(--dbd-muted);font-size:12px;line-height:18px;cursor:pointer;white-space:nowrap}
@@ -226,17 +223,14 @@ window.__ModuleLoader__.load({
 .dbd .dbd-model-flag input{width:13px;height:13px;min-height:13px;margin:0;padding:0;flex:none;accent-color:var(--dbd-ink)}
 .dbd-model-flag:has(input:disabled){cursor:default;opacity:.65}
 .dbd-model-meta{display:flex;align-items:center;flex-wrap:wrap;gap:8px 14px;margin:10px 0 0 28px;color:var(--dbd-muted);font-size:12px;font-variant-numeric:tabular-nums}
-.dbd-model-option{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--dbd-muted);font-size:12px}
+.dbd-model-option,.dbd-model-presets,.dbd-model-special-tests{display:inline-flex;align-items:center;gap:6px;flex-wrap:wrap;color:var(--dbd-muted);font-size:12px}
 .dbd select.dbd-model-select{width:auto;max-width:200px;min-height:26px;padding:1px 8px;border-color:transparent;border-radius:12px;background:var(--dbd-panel);font-size:12px;cursor:pointer}
 .dbd select.dbd-model-select:hover:not(:disabled){border-color:var(--dbd-line)}
 .dbd select.dbd-model-select:disabled{cursor:default;opacity:.55}
 .dbd-model-tools{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px 16px;margin:12px 0 0 28px}
 .dbd-model-tools .dbd-model-select{border-color:var(--dbd-line);border-radius:8px}
-.dbd-model-tools .dbd-model-test-button{min-height:36px;min-width:92px;padding:7px 14px;font-size:12px;white-space:nowrap;margin-left:auto}
+.dbd-model-tools>.dbd-model-test-button{margin-left:auto}
 @media(max-width:650px){.dbd-model{padding:16px}
-.dbd-model-name{flex-basis:100%}
-.dbd-model-controls{margin-left:28px}
-.dbd-model-meta,.dbd-model-tools{margin-left:28px}
 .dbd-savebar{flex-wrap:wrap}
 .dbd-savebar>.dbd-actions{margin-left:auto}}
 @media(max-width:650px){.dbd{padding:23px 0}
@@ -250,7 +244,7 @@ window.__ModuleLoader__.load({
 .dbd-account .dbd-actions{align-self:flex-end}
 .dbd-model-fields,.dbd-diagnostic-grid{grid-template-columns:1fr}
 .dbd-steps{gap:17px;grid-template-columns:1fr}
-.dbd-model-tags,.dbd-model details{margin-left:0}
+.dbd-model-tags{margin-left:0}
 .dbd-record{grid-template-columns:24px 1fr}
 .dbd-record-time{grid-column:2}
 .dbd-bottom{align-items:flex-start}
@@ -265,6 +259,7 @@ window.__ModuleLoader__.load({
 .dbd-chip-trigger:hover,.dbd-chip-trigger[aria-expanded=true]{background:transparent}
 .dbd-chip-trigger:focus-visible,.dbd-credit-pop button:focus-visible{outline:3px solid var(--dbd-accent);outline-offset:2px}
 .dbd-chip-mark{color:var(--dbd-secondary);font-size:15px}
+.dbd-chip-label{max-width:min(9em,24vw);overflow:hidden;text-overflow:ellipsis}
 .dbd-credit-pop{position:absolute;right:0;bottom:calc(100% + 12px);z-index:1000;width:360px;max-width:min(360px,calc(100vw - 28px));padding:18px 20px;border:1px solid var(--dbd-line);border-radius:16px;background:var(--dbd-overlay);color:var(--dbd-ink);box-shadow:var(--dbd-shadow-credit)}
 .dbd-credit-head{display:flex;align-items:center;gap:8px;margin-bottom:13px}
 .dbd-credit-title{flex:1;font-size:16px;font-weight:650}
@@ -273,20 +268,27 @@ window.__ModuleLoader__.load({
 .dbd-credit-head button:disabled{opacity:.55;cursor:wait}
 .dbd-credit-refresh-icon{width:14px;height:14px}
 .dbd-credit-spin{animation:dbd-spin 1s linear infinite}
-.dbd-credit-table{width:100%;border-collapse:collapse;font-size:13px}
+.dbd-credit-table{width:100%;border-collapse:collapse;font-size:13px;table-layout:fixed}
+.dbd-credit-table th:last-child{width:36%}
 .dbd-credit-table th{padding:8px 0;border-bottom:1px solid var(--dbd-divider);color:var(--dbd-secondary);font-size:12px;font-weight:500;text-align:left}
 .dbd-credit-table th:last-child,.dbd-credit-table td:last-child{text-align:right}
 .dbd-credit-table td{padding:9px 0 5px;vertical-align:top}
-.dbd-credit-account{display:flex;align-items:flex-start;gap:9px;max-width:215px;padding:2px 4px;border:0;border-radius:6px;background:transparent;color:inherit;text-align:left;cursor:pointer}
-.dbd-credit-account:hover:not(:disabled){background:var(--dbd-hover)}
-.dbd-credit-account:disabled{cursor:default}
+.dbd-credit-row{display:flex;align-items:flex-start;gap:8px;min-width:0}
+.dbd-credit-account{display:flex;align-items:flex-start;gap:9px;min-width:0;flex:1;padding:2px 4px;border:0;border-radius:6px;background:transparent;color:inherit;text-align:left;cursor:default}
 .dbd-credit-dot{width:8px;height:8px;flex:none;margin-top:5px;border-radius:50%;background:var(--dbd-muted)}
 .dbd-credit-dot-current{background:var(--dbd-success)}
 .dbd-credit-account-name{display:flex;flex-direction:column;min-width:0}
 .dbd-credit-account-name strong{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:550}
 .dbd-credit-current{color:var(--dbd-success);font-size:11px}
-.dbd-credit-value{font-variant-numeric:tabular-nums;white-space:nowrap;font-size:14px}
+.dbd-credit-switch{flex:none;margin-top:1px;padding:3px 7px;border:1px solid var(--dbd-line);border-radius:7px;background:transparent;color:var(--dbd-ink);font:inherit;font-size:11px;line-height:1.4;cursor:pointer}
+.dbd-credit-switch:hover:not(:disabled){background:var(--dbd-hover)}
+.dbd-credit-switch:disabled{opacity:.55;cursor:default}
+.dbd-credit-value{font-variant-numeric:tabular-nums;overflow-wrap:anywhere;font-size:14px}
 .dbd-credit-expiring{display:block;color:var(--dbd-warning);font-size:11px;line-height:1.5}
+.dbd-credit-updated{display:block;color:var(--dbd-muted);font-size:10px;line-height:1.5}
+.dbd-credit-account-status{display:block;margin-top:3px;color:var(--dbd-warning);font-size:10px;line-height:1.4;white-space:normal}
+.dbd-credit-account-status[data-error=true]{color:var(--dbd-error)}
+.dbd-credit-recovery{display:inline-flex!important;margin-top:4px;padding:3px 7px!important;border:1px solid var(--dbd-line)!important;border-radius:6px!important;color:var(--dbd-ink)!important;font-size:10px!important}
 .dbd-credit-meta{margin-top:10px;color:var(--dbd-secondary);font-size:11px}
 .dbd-credit-error{color:var(--dbd-error)}
 .dbd-credit-empty{padding:12px 0;color:var(--dbd-secondary);font-size:12px}
@@ -326,21 +328,29 @@ window.__ModuleLoader__.load({
 .dbd-savebar-text[data-state=success]{color:var(--dbd-accent)}
 .dbd-savebar-text[data-state=error]{color:var(--dbd-error)}
 .dbd-savebar .dbd-btn-saved:disabled{opacity:1;background:var(--dbd-wash);color:var(--dbd-accent);border-color:color-mix(in srgb,var(--dbd-accent) 20%,var(--dbd-line))}
-.dbd-model-test-result{margin:10px 0 0 28px;font-size:11px;color:var(--dbd-muted);overflow-wrap:anywhere}
+.dbd-model-test-result{display:flex;align-items:center;flex-wrap:wrap;gap:8px;min-width:0;margin:0;font-size:11px;color:var(--dbd-muted);overflow-wrap:anywhere}
 .dbd-model-test-result[data-state=success]{color:var(--dbd-accent)}
 .dbd-model-test-result[data-state=error]{color:var(--dbd-error)}
+.dbd-model-retest{min-height:28px!important;padding:3px 9px!important;font-size:11px!important}
+.dbd-model-capability-note,.dbd-model-config-note,.dbd-model-profile,.dbd-model-batch-note{font-size:11px!important;color:var(--dbd-muted)!important;margin:6px 0 0 22px!important}
+.dbd-model-test-result[data-state=not-tested]{color:var(--dbd-muted)}
+.dbd-model-test-image{display:inline-flex;align-items:center;margin-top:4px;border:1px solid var(--dbd-line);border-radius:8px;overflow:hidden}
+.dbd-model-test-image img{display:block;width:min(220px,45vw);max-height:220px;object-fit:contain;background:var(--dbd-panel)}
+.dbd-model-batch-note{margin:0 0 9px!important}
+.dbd-model-profile{margin:3px 0 0!important;color:var(--dbd-accent)!important}
+.dbd-model-conflict{margin:12px 0;padding:13px 15px;border:1px solid color-mix(in srgb,var(--dbd-error) 35%,var(--dbd-line));border-radius:9px;background:color-mix(in srgb,var(--dbd-error) 4%,var(--dbd-bg));font-size:12px}
+.dbd-model-conflict>p{margin-top:4px;color:var(--dbd-secondary);font-size:11px}
+.dbd-model-conflict ul{margin:8px 0 10px;padding-left:19px;color:var(--dbd-secondary)}
+.dbd-model-conflict li+li{margin-top:4px}
+.dbd-model-rebase{font-size:11px!important;min-height:30px!important}
 .dbd-model-badge{max-width:100%;border:1px solid var(--dbd-line);background:transparent;font-size:11px;white-space:normal;overflow-wrap:anywhere}
 .dbd-model-badge[data-promo=false]{border:0;padding:0;font-weight:400}
 .dbd-model-badge[data-promo=true]{border-color:transparent;background:color-mix(in srgb,var(--dbd-accent) 8%,var(--dbd-bg));color:color-mix(in srgb,var(--dbd-accent) 78%,var(--dbd-ink))}
-@media(max-width:650px){.dbd-model-test-result{margin-left:0}}
 @media(max-width:650px){.dbd-account{grid-template-columns:minmax(0,1fr);grid-template-areas:"heading" "details" "quota" "actions";row-gap:8px}
 .dbd-account .dbd-actions{justify-self:end;align-self:auto}}
 @media(max-width:650px){.dbd-account .dbd-actions{flex-wrap:wrap;justify-content:flex-end;white-space:normal}}
 /* Match the same responsive layout in a narrow Harness settings panel. */
 @container dbd-settings (max-width:650px){.dbd-model{padding:16px}
-.dbd-model-name{flex-basis:100%}
-.dbd-model-controls{margin-left:28px}
-.dbd-model-meta,.dbd-model-tools{margin-left:28px}
 .dbd-savebar{flex-wrap:wrap}
 .dbd-savebar>.dbd-actions{margin-left:auto}}
 @container dbd-settings (max-width:650px){.dbd-top{gap:12px}
@@ -353,7 +363,7 @@ window.__ModuleLoader__.load({
 .dbd-account .dbd-actions{align-self:flex-end}
 .dbd-model-fields,.dbd-diagnostic-grid{grid-template-columns:1fr}
 .dbd-steps{gap:17px;grid-template-columns:1fr}
-.dbd-model-tags,.dbd-model details{margin-left:0}
+.dbd-model-tags{margin-left:0}
 .dbd-record{grid-template-columns:24px 1fr}
 .dbd-record-time{grid-column:2}
 .dbd-bottom{align-items:flex-start}
@@ -362,7 +372,6 @@ window.__ModuleLoader__.load({
 .dbd-toolbar{flex-wrap:wrap}
 .dbd-search{max-width:none;min-width:190px}
 .dbd-modal-backdrop{padding:16px}}
-@container dbd-settings (max-width:650px){.dbd-model-test-result{margin-left:0}}
 @container dbd-settings (max-width:650px){.dbd-account{grid-template-columns:minmax(0,1fr);grid-template-areas:"heading" "details" "quota" "actions";row-gap:8px}
 .dbd-account .dbd-actions{justify-self:end;align-self:auto}}
 @container dbd-settings (max-width:650px){.dbd-account .dbd-actions{flex-wrap:wrap;justify-content:flex-end;white-space:normal}}
@@ -404,6 +413,26 @@ window.__ModuleLoader__.load({
 .dbd-checkin-heading svg{color:var(--dbd-accent)}
 .dbd-checkin-copy p{font-size:12px;color:var(--dbd-secondary);margin-top:5px}
 .dbd-checkin-count{flex:none;font-size:11px;color:var(--dbd-accent);border:1px solid color-mix(in srgb,var(--dbd-accent) 28%,transparent);padding:2px 8px;border-radius:999px;white-space:nowrap}
+.dbd-checkin-banner{flex-wrap:wrap}
+.dbd-checkin-summary{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:7px}
+.dbd-checkin-summary-item{padding:2px 7px;border-radius:999px;background:var(--dbd-row);color:var(--dbd-secondary);font-size:10px;line-height:1.5}
+.dbd-checkin-summary-item[data-state=success]{color:var(--dbd-success)}
+.dbd-checkin-summary-item[data-state=review]{color:var(--dbd-error)}
+.dbd-checkin-summary-item[data-state=retry]{color:var(--dbd-warning)}
+.dbd-checkin-controls{display:flex;align-items:center;gap:8px;flex:none}
+.dbd-checkin-next{font-size:11px!important}
+.dbd #dbd-auto-checkin-hint{font-size:11px;font-weight:400;color:var(--dbd-secondary)}
+.dbd-checkin-retry{display:inline-flex!important;align-items:center;gap:4px;margin-left:6px;padding:3px 7px!important;border:1px solid var(--dbd-line)!important;border-radius:7px!important;background:transparent!important;color:var(--dbd-ink)!important;font-size:10px!important;line-height:1.4!important}
+.dbd-checkin-retry:hover:not(:disabled){background:var(--dbd-hover)!important}
+.dbd-checkin-retry:disabled{opacity:.5}
+.dbd-checkin-row{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0}
+.dbd .dbd-account:has(.dbd-checkin-message){grid-template-areas:'identity identity credits' 'probe probe actions' 'checkin checkin checkin'}
+.dbd .dbd-account:has(.dbd-checkin-message) .dbd-checkin-row{justify-self:stretch}
+.dbd .dbd-checkin-message{flex:1 1 220px;font-size:11px;line-height:1.6}
+.dbd .dbd-checkin-message[data-state=retry]{color:var(--dbd-secondary)}
+.dbd-checkin-message{grid-column:1/-1;margin-top:0!important;min-width:0;overflow-wrap:anywhere;color:var(--dbd-secondary)}
+.dbd-checkin-message[data-state=review]{color:var(--dbd-error)}
+.dbd-checkin-message[data-state=retry]{color:var(--dbd-warning)}
 .dbd .dbd-pool-toolbar{margin:0 0 14px;gap:8px}
 .dbd .dbd-account-list{border-radius:12px;overflow:visible;background:var(--dbd-row)}
 .dbd .dbd-account{display:grid;grid-template-columns:minmax(0,1fr) auto auto;grid-template-areas:'identity identity credits' 'probe checkin actions';align-items:center;gap:8px 12px;padding:12px 14px;background:var(--dbd-row);min-width:0}
@@ -445,11 +474,17 @@ window.__ModuleLoader__.load({
 .dbd-account-tools-note{display:flex;align-items:center;gap:5px;font-size:11px;color:var(--dbd-muted)}
 .dbd .dbd-footnote{font-size:11px;line-height:1.8;margin-top:13px}
 .dbd .dbd-model{padding:13px 14px}
+.dbd .dbd-model-test-image img{width:min(220px,45cqi);max-height:220px}
 .dbd .dbd-model-heading{gap:8px 12px}
 .dbd .dbd-model-name{gap:8px}
 .dbd .dbd-model-check{width:14px;height:14px;min-height:14px}
 .dbd .dbd-model-meta{margin:6px 0 0 22px;gap:8px 14px;font-size:11px}
 .dbd .dbd-model-tools{margin:8px 0 0 22px;gap:8px}
+.dbd .dbd-model-extras{display:flex;flex-wrap:wrap;gap:8px 16px;margin:8px 0 0 22px}
+.dbd .dbd-model-presets,.dbd .dbd-model-special-tests{font-size:11px}
+.dbd .dbd-model-extras .dbd-btn{min-height:26px;font-size:11px;padding:2px 8px}
+.dbd .dbd-model-filters{gap:16px;margin-left:auto}
+.dbd .dbd-model-subscription{font-size:11px;color:var(--dbd-muted);overflow-wrap:anywhere;margin:0 0 8px}
 .dbd .dbd-model-tools .dbd-model-test-button{min-height:26px;min-width:72px;font-size:12px;padding:2px 10px}
 .dbd .dbd-model-flag{padding:2px 6px;line-height:18px;font-size:11px;background:var(--dbd-panel)}
 .dbd .dbd-model-flag input{accent-color:var(--dbd-ink)}
@@ -459,7 +494,6 @@ window.__ModuleLoader__.load({
 .dbd .dbd-search input,.dbd .dbd-toolbar select{font-size:12px;min-height:32px;padding-top:5px;padding-bottom:5px}
 .dbd .dbd-search svg{top:8px}
 .dbd .dbd-savebar{bottom:0;border:0;border-top:1px solid var(--dbd-line);border-radius:0;padding:12px 0 0;box-shadow:none;background:var(--dbd-bg);margin-top:18px}
-.dbd .dbd-model-test-feedback{font-size:11px;margin-left:22px}
 .dbd .dbd-diagnostic-card{background:var(--dbd-row);padding:15px;border-radius:10px}
 .dbd .dbd-record{padding:12px 14px}
 .dbd .dbd-records{background:var(--dbd-row)}
@@ -545,8 +579,9 @@ window.__ModuleLoader__.load({
 .dbd h1{font-size:18px}
 .dbd .dbd-account{grid-template-columns:minmax(0,1fr) auto;grid-template-areas:'identity credits' 'probe probe' 'checkin actions';gap:8px}
 .dbd-pool-checkin{justify-self:start}
-.dbd .dbd-model-controls{margin-left:22px}
-.dbd .dbd-model-meta,.dbd .dbd-model-tools{margin-left:22px}
+.dbd .dbd-account:has(.dbd-checkin-message){grid-template-areas:'identity credits' 'probe probe' 'checkin checkin' 'actions actions'}
+.dbd .dbd-account:has(.dbd-checkin-message) .dbd-checkin-retry{margin-left:auto;min-height:30px}
+.dbd .dbd-account:has(.dbd-checkin-message) .dbd-checkin-message{flex-basis:100%}
 .dbd .dbd-version{display:inline-block}
 .dbd .dbd-tabs{gap:0}
 .dbd .dbd-tab{padding:9px 10px;font-size:12px}
@@ -560,7 +595,7 @@ window.__ModuleLoader__.load({
 .dbd-checkin-copy p{font-size:11px}
 .dbd .dbd-pool-toolbar .dbd-btn{padding:4px 10px;min-height:30px;font-size:11px}
 .dbd .dbd-model{padding:12px}
-.dbd .dbd-model-name{flex-basis:100%}
+.dbd .dbd-model-capability-note,.dbd .dbd-model-config-note{margin-left:0!important}
 .dbd .dbd-savebar{gap:8px;flex-wrap:wrap}
 .dbd .dbd-savebar>.dbd-actions{margin-left:auto}
 .dbd .dbd-version{font-size:10px;padding:2px 7px}
@@ -619,9 +654,14 @@ window.__ModuleLoader__.load({
     const beijingDayFormatter = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' })
     const beijingTimeFormatter = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit' })
     const beijingFullTimeFormatter = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false })
+    const beijingShortTimeFormatter = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hour12: false })
     function prettyTime(value) {
       const date = new Date(value)
       return Number.isFinite(date.getTime()) ? localTimeFormatter.format(date) : '未记录'
+    }
+    function prettyBeijingTime(value) {
+      const date = new Date(value)
+      return Number.isFinite(date.getTime()) ? beijingShortTimeFormatter.format(date) : '未记录'
     }
     function themeMode(state) { return state?.theme === 'light' || state?.theme === 'dark' ? state.theme : 'auto' }
     function formatCredits(value) {
@@ -690,11 +730,21 @@ window.__ModuleLoader__.load({
     }
     const accountListeners = new Set()
     function accountsChanged(source) { for (const listener of accountListeners) if (listener !== source) listener() }
+    function supportsDesktopSwitch(state) { return state?.desktopAccountSwitchSupported === true && !state.preview }
+    function switchRequest(id, syncDesktop) { return syncDesktop ? { id, syncDesktop: true } : { id } }
+    function desktopConfirmed(result) { return result.ok === true && result.desktopSynced === true }
+    function switchLabel(account, current) { return current ? `同步到豆包 — ${account.label}` : `一起切换至 ${account.label}` }
+    function switchSuccess(account) { return `插件和豆包已同步至「${account.label}」。` }
+    const syncUnconfirmed = '未确认豆包客户端切换成功，请核对两边的账号。'
+    function confirmedSelection(previous, id) {
+      return { ...previous, activeAccountId: id, errors: { ...previous.errors, [id]: '' } }
+    }
     function ComposerAccountChip(props) {
       const [snapshot, setSnapshot] = useState(null)
       const [open, setOpen] = useState(false)
       const [busy, setBusy] = useState(false)
       const [problem, setProblem] = useState('')
+      const [syncedId, setSyncedId] = useState(null)
       const [switchingId, setSwitchingId] = useState(null)
       const [position, setPosition] = useState(undefined)
       const container = useRef(null)
@@ -708,8 +758,9 @@ window.__ModuleLoader__.load({
       const selectedProvider = typeof selected?.provider === 'string' ? selected.provider : undefined
       const ownsSelection = selectedProvider === 'doubao'
       useEffect(() => { mounted.current = true; return () => { mounted.current = false } }, [])
-      const load = useCallback(async (refresh = false) => {
+      const load = useCallback(async (refresh = false, activation = null) => {
         const current = ++sequence.current
+        setSyncedId(null)
         loadController.current?.abort()
         const controller = new AbortController()
         loadController.current = controller
@@ -727,10 +778,12 @@ window.__ModuleLoader__.load({
           if (current !== sequence.current) return null
           setSnapshot(result)
           const errors = Object.values(result.errors || {}).filter(Boolean)
-          setProblem(errors.length ? errors[0] : '')
+          const matched = activation?.confirmed && result.activeAccountId === activation.id
+          if (matched) setSyncedId(activation.id)
+          setProblem(activation && !matched ? syncUnconfirmed : errors[0] || '')
           return result
         } catch (error) {
-          if (current === sequence.current) setProblem(error.message)
+          if (current === sequence.current) setProblem(activation?.confirmed ? `${switchSuccess(activation)}积分刷新失败。${error.message}` : error.message)
           return null
         }
       }, [])
@@ -779,53 +832,157 @@ window.__ModuleLoader__.load({
         try { await load(true); accountsChanged(load) }
         finally { actionBusy.current = false; if (mounted.current) setBusy(false) }
       }
+      const syncDesktop = supportsDesktopSwitch(snapshot)
       const activate = async (account) => {
-        if (!account || account.id === snapshot?.activeAccountId || actionBusy.current) return
+        if (!account || actionBusy.current || (syncDesktop ? isLoggingIn(snapshot.login) : account.id === snapshot?.activeAccountId)) return
         actionBusy.current = true
         const current = ++sequence.current
         loadController.current?.abort()
-        setBusy(true); setSwitchingId(account.id); setProblem('')
+        setBusy(true); setSwitchingId(account.id); setProblem(''); setSyncedId(null)
         try {
-          await request('/accounts/activate', { id: account.id })
+          const result = await request('/accounts/activate', switchRequest(account.id, syncDesktop))
           // A confirmed mutation still informs other views after this view leaves.
           accountsChanged(load)
           if (!mounted.current || current !== sequence.current) return
+          const confirmed = desktopConfirmed(result)
           // The prior headline belongs to the old account even if the next read fails.
-          setSnapshot((previous) => previous ? { ...previous, activeAccountId: account.id } : previous)
-          await load(false)
+          if (!syncDesktop || confirmed) setSnapshot((previous) => previous ? confirmedSelection(previous, account.id) : previous)
+          await load(false, syncDesktop ? { id: account.id, label: account.label, confirmed } : null)
         } catch (error) { if (mounted.current && current === sequence.current) setProblem(error.message) }
         finally { actionBusy.current = false; if (mounted.current) { setBusy(false); setSwitchingId(null) } }
       }
       if (!ownsSelection) return null
       const accounts = Array.isArray(snapshot?.accounts) ? snapshot.accounts : []
       const active = accounts.find((account) => account.id === snapshot?.activeAccountId)
+      const activeRequest = snapshot?.accountRequests?.[active?.id]
       const balance = active?.quota?.available
       const refreshLabel = snapshot?.accountSwitchSupported === false ? '刷新当前账号积分' : '刷新所有账号积分'
+      const accountStatus = (account) => {
+        const requestStatus = snapshot?.accountRequests?.[account.id]
+        if (requestStatus?.state === 'paused') return { label: '模型请求已暂停', detail: requestStatus.message || '完成官方验证后可手动重试。', error: true, recovery: true, retryAt: requestStatus.retryAt }
+        if (requestStatus?.state === 'cooldown') return { label: '模型请求冷却中', detail: requestStatus.retryAt ? `预计 ${prettyTime(requestStatus.retryAt)} 后可手动重试` : '冷却结束后请手动重试。', error: false }
+        const health = account.health
+        if (health?.state === 'credentials') return { label: '需要重新登录', detail: health.message || '请在账号设置中重新登录。', error: true, recovery: true }
+        if (health?.state === 'rate_limited') return { label: '请求受限', detail: health.message || '请在豆包官方页面检查账号状态。', error: true, recovery: true }
+        if (active?.id === account.id && snapshot?.errors?.[account.id]) return { label: '余额刷新失败', detail: snapshot.errors[account.id], error: true, recovery: false }
+        return null
+      }
+      const switchText = (account, current) => current ? syncDesktop ? '同步到豆包' : '当前账号' : syncDesktop ? '同步并切换' : '切换账号'
       return h('div', { className: 'dbd-chip', 'data-dbd-theme': themeMode(snapshot), ref: container },
         h('button', { type: 'button', className: 'dbd-chip-trigger', 'aria-haspopup': 'dialog', 'aria-expanded': open, onClick: () => { setOpen((value) => !value); if (!open && !actionBusy.current) void load(false) } },
           h('span', { className: 'dbd-chip-mark', 'aria-hidden': true }, '◈'),
-          accounts.length ? `积分 ${formatCredits(balance)}` : snapshot ? '未添加豆包账号' : '豆包积分'),
+          accounts.length ? h(React.Fragment, null, h('span', { className: 'dbd-chip-label', title: active?.label }, active?.label || '工作号'), ` · 积分 ${formatCredits(balance)}${activeRequest?.state === 'paused' ? ' · 已暂停' : activeRequest?.state === 'cooldown' ? ' · 冷却中' : ''}`) : snapshot ? '未添加豆包账号' : '豆包积分'),
         open ? createPortal(h('section', { className: 'dbd-credit-pop', 'data-dbd-theme': themeMode(snapshot), ref: popup, style: position, role: 'dialog', 'aria-label': '豆包账号与积分' },
           h('div', { className: 'dbd-credit-head' },
             h('strong', { className: 'dbd-credit-title' }, '豆包账号与积分'),
             h('button', { type: 'button', disabled: busy, title: refreshLabel, 'aria-label': refreshLabel, onClick: refresh },
               h(Icon, { name: 'refresh', size: 14, className: `dbd-credit-refresh-icon${busy && !switchingId ? ' dbd-credit-spin' : ''}` }), '刷新'),
             h('button', { type: 'button', className: 'dbd-credit-manage', onClick: () => { setOpen(false); props?.openSettings?.() } }, '⚙ 设置')),
+          accounts.length ? h('p', { className: 'dbd-credit-meta' }, syncDesktop ? '切换会同时同步豆包桌面账号。请选择「同步并切换」或「同步到豆包」后确认结果。' : '选择「切换账号」会切换插件当前账号。') : null,
           accounts.length ? h('table', { className: 'dbd-credit-table' },
             h('thead', null, h('tr', null, h('th', { scope: 'col' }, '账号'), h('th', { scope: 'col' }, '积分'))),
             h('tbody', null, accounts.map((account) => {
               const current = account.id === snapshot?.activeAccountId
               const points = account.quota?.available
               const expiring = account.quota?.expiringSoon
+              const status = accountStatus(account)
+              const updatedAt = account.quota?.updatedAt
               return h('tr', { key: account.id },
-                h('td', null, h('button', { type: 'button', className: 'dbd-credit-account', disabled: current || busy, 'aria-busy': switchingId === account.id, title: current ? '当前使用账号' : `切换到${account.label}`, onClick: () => activate(account) },
-                  h('span', { className: `dbd-credit-dot${current ? ' dbd-credit-dot-current' : ''}`, 'aria-hidden': true }),
-                  h('span', { className: 'dbd-credit-account-name' }, h('strong', null, account.label), switchingId === account.id ? h('span', { className: 'dbd-credit-current', role: 'status' }, '正在切换…') : current ? h('span', { className: 'dbd-credit-current' }, '当前选用') : null))),
-                h('td', { className: 'dbd-credit-value' }, formatCredits(points), snapshot.errors?.[account.id] ? h('span', { className: 'dbd-credit-expiring', title: snapshot.errors[account.id] }, Number.isFinite(points) ? '刷新失败 · 上次结果' : '暂未获取') : null, Number.isFinite(expiring) && expiring > 0 ? h('span', { className: 'dbd-credit-expiring', title: '未来 7 天内到期的活动积分' }, `${formatCredits(expiring)} 积分即将到期`) : null))
+                h('td', null, h('div', { className: 'dbd-credit-row' },
+                  h('div', { className: 'dbd-credit-account', 'aria-current': current ? 'true' : undefined },
+                    h('span', { className: `dbd-credit-dot${current ? ' dbd-credit-dot-current' : ''}`, 'aria-hidden': true }),
+                    h('span', { className: 'dbd-credit-account-name' }, h('strong', null, account.label), h('span', { className: 'dbd-credit-current' }, current ? '插件当前账号' : '已保存账号'))),
+                  h('button', { type: 'button', className: 'dbd-credit-switch', disabled: busy || (current && !syncDesktop) || isLoggingIn(snapshot.login), 'aria-busy': switchingId === account.id,
+                    'aria-label': switchText(account, current) + ' — ' + account.label,
+                    title: switchText(account, current), onClick: () => activate(account) }, switchingId === account.id ? '同步中…' : switchText(account, current)))),
+                h('td', null, h('span', { className: 'dbd-credit-value' }, formatCredits(points), Number.isFinite(expiring) && expiring > 0 ? h('span', { className: 'dbd-credit-expiring', title: '未来 7 天内到期的活动积分' }, `${formatCredits(expiring)} 积分即将到期`) : null),
+                  updatedAt ? h('span', { className: 'dbd-credit-updated' }, `更新于 ${prettyTime(updatedAt)}`) : h('span', { className: 'dbd-credit-updated' }, '尚无余额更新时间'),
+                  status ? h('span', { className: 'dbd-credit-account-status', 'data-error': status.error, role: status.error ? 'status' : undefined }, status.label, status.detail ? ` · ${status.detail}` : '') : null,
+                  status?.recovery ? h('button', { type: 'button', className: 'dbd-credit-recovery', disabled: busy, onClick: () => { setOpen(false); props?.openSettings?.() } }, '打开设置处理') : null))
             }))) : h('p', { className: 'dbd-credit-empty' }, snapshot ? '还没有已连接的豆包账号。' : problem ? '暂时无法读取账号信息，请刷新重试。' : '正在读取账号信息…'),
-          problem ? h('p', { className: 'dbd-credit-meta dbd-credit-error', role: 'status' }, problem) : null,
+          !busy && active && active.id === syncedId && !problem ? h('p', { className: 'dbd-credit-meta', role: 'status', style: { overflowWrap: 'anywhere' } }, switchSuccess(active)) : null,
+          problem ? h('p', { className: 'dbd-credit-meta dbd-credit-error', role: 'status', style: { overflowWrap: 'anywhere' } }, problem) : null,
           active?.quota?.updatedAt ? h('p', { className: 'dbd-credit-meta' }, `当前账号积分更新于 ${prettyTime(active.quota.updatedAt)} · 来自豆包工作服务`) : null,
         ), globalThis.document?.body) : null)
+    }
+    function currentCheckin(account) {
+      const claim = checkinToday(account.checkin) ? account.checkin : null
+      const query = checkinToday(account.checkinCheck) ? account.checkinCheck : null
+      if (['success', 'already'].includes(claim?.status)) return claim
+      if (['already', 'unavailable'].includes(query?.status)) return query
+      if (claim?.status === 'unavailable') return claim
+      return claim && (!query || Date.parse(claim.checkedAt) >= Date.parse(query.checkedAt)) ? claim : query
+    }
+    function CheckinSummary({ state, busy, login, run, checkinAll }) {
+      if (state?.checkinEnabled !== true) return null
+      const accounts = Array.isArray(state.accounts) ? state.accounts : []
+      const current = accounts.map((account) => {
+        const checkin = currentCheckin(account)
+        const done = ['already', 'success', 'unavailable'].includes(checkin?.status)
+        return { checkin, plan: done ? undefined : state.checkinPlans?.[account.id] }
+      })
+      const success = current.filter((row) => row.checkin?.status === 'success')
+      const already = current.filter((row) => row.checkin?.status === 'already').length
+      const unavailable = current.filter((row) => row.checkin?.status === 'unavailable').length
+      const review = current.filter((row) => row.plan?.state === 'review').length
+      const blocked = current.filter((row) => row.plan?.state === 'blocked').length
+      const retry = current.filter((row) => row.plan?.state === 'retry').length
+      const points = success.reduce((total, row) => total + (Number.isFinite(row.checkin.reward) ? row.checkin.reward : 0), 0)
+      const hasResults = success.length + already + unavailable + review + blocked + retry > 0
+      const retryAt = current.map((row) => row.plan?.state === 'retry' ? row.plan.retryAt : null).filter(value => value && Number.isFinite(Date.parse(value))).sort((left, right) => Date.parse(left) - Date.parse(right))[0]
+      const enabled = state.autoCheckin === true
+      const toggleDisabled = !!busy || isLoggingIn(login) || !accounts.length
+      const toggle = () => {
+        if (toggleDisabled) return null
+        const next = !enabled
+        return run('/checkin/settings', { enabled: next }, next ? '已开启自动签到，每天北京时间 09:00 起补签今日未完成的账号。' : '已关闭自动签到。')
+      }
+      return h('section', { className: 'dbd-checkin-banner', 'aria-label': '签到汇总' },
+        h('div', { className: 'dbd-checkin-copy' },
+          h('div', { className: 'dbd-checkin-heading' }, h(Icon, { name: 'check', size: 15 }), '签到与可领取奖励'),
+          h('p', null, review ? `${review} 个账号的提交结果待核对，已排除重试。点击对应账号的「检查状态」核对今日签到情况。` : '一键签到会跳过已完成、待核对及需要先处理的账号，避免重复提交。'),
+          hasResults ? h('div', { className: 'dbd-checkin-summary', role: 'status', 'aria-label': '今日签到结果汇总' },
+            success.length ? h('span', { className: 'dbd-checkin-summary-item', 'data-state': 'success' }, `新增领取 ${success.length} 个 · +${formatCredits(points)} 积分`) : null,
+            already ? h('span', { className: 'dbd-checkin-summary-item' }, `今日已签 ${already} 个`) : null,
+            unavailable ? h('span', { className: 'dbd-checkin-summary-item' }, `暂无活动 ${unavailable} 个`) : null,
+            retry ? h('span', { className: 'dbd-checkin-summary-item', 'data-state': 'retry' }, `安全可重试 ${retry} 个`) : null,
+            review ? h('span', { className: 'dbd-checkin-summary-item', 'data-state': 'review' }, `待核对 ${review} 个 · 不会自动重提`) : null,
+            blocked ? h('span', { className: 'dbd-checkin-summary-item', 'data-state': 'review' }, `需先处理 ${blocked} 个`) : null) : null,
+          enabled && retryAt ? h('p', { className: 'dbd-checkin-next', role: 'status' }, `自动签到最早重试时间为北京时间 ${prettyBeijingTime(retryAt)}；安全失败账号也可单独手动重试。`) : null),
+        h('div', { className: 'dbd-checkin-controls' },
+          h(Button, { variant: 'primary', disabled: !!busy || isLoggingIn(login) || !accounts.length, busy: busy === '/checkin/all', 'aria-busy': busy === '/checkin/all', onClick: checkinAll }, busy === '/checkin/all' ? '逐个签到中…' : '一键签到'),
+          h('label', { className: 'dbd-account-switch-label' }, '自动签到', h('button', { type: 'button', role: 'switch', className: 'dbd-auto-switch', 'aria-label': '自动签到', 'aria-checked': enabled, 'aria-busy': busy === '/checkin/settings', 'aria-describedby': 'dbd-auto-checkin-hint', disabled: toggleDisabled, onClick: toggle }))),
+        h('p', { id: 'dbd-auto-checkin-hint', className: 'dbd-checkin-copy', 'data-enabled': enabled, style: { flexBasis: '100%' } }, '默认关闭。每天北京时间 09:00 起为全部账号自动签到；9 点后开启或启动插件会立即补签，已签到账号自动跳过。'))
+    }
+    function AccountCheckinStatus({ account, checkin, checking, queryFailed, plan, busy, login, run, checkHint }) {
+      const today = checkinToday(checkin)
+      const signed = today && ['success', 'already'].includes(checkin?.status)
+      const claimError = !signed && checkin?.status !== 'unavailable' && checkinToday(account.checkin) && account.checkin?.status === 'error'
+      const isError = claimError || (today && checkin?.status === 'error')
+      const review = plan?.state === 'review' && isError
+      const blocked = plan?.state === 'blocked' && isError
+      const retryable = plan?.state === 'retry' && claimError
+      const retryConfirmed = retryable && checkin?.status === 'pending' && Date.parse(checkin.checkedAt) > Date.parse(account.checkin.checkedAt)
+      const message = retryConfirmed ? '已核对今日未签到，可以手动重试。' : checkinFailureMessage((claimError ? account.checkin : checkin)?.message)
+      const label = signed ? '今日已签' : checking ? '检查中…' : review ? '待核对' : blocked ? '需先处理' : retryable ? '可安全重试' : isError ? queryFailed && !claimError ? '签到查询失败' : '签到失败' : today && checkin?.status === 'unavailable' ? '暂无活动' : today && checkin?.status === 'pending' ? '今日未签' : '待检查'
+      const retry = () => run('/checkin', { id: account.id }, result => {
+        const status = result?.checkin
+        if (status?.status === 'success') return `「${account.label}」签到成功，新增领取 ${Number.isFinite(status.reward) ? formatCredits(status.reward) + ' 积分' : '奖励已确认'}。`
+        if (status?.status === 'already') return `「${account.label}」今日已签到。`
+        if (status?.status === 'unavailable') return `「${account.label}」暂无可领取活动。`
+        return `「${account.label}」签到状态已更新，请查看账号行。`
+      })
+      const inspectStatus = () => run('/checkin/status', { id: account.id }, result => {
+        if (result?.confirmedPending) return `「${account.label}」官方状态已确认今日未签到，可安全重试。`
+        if (result?.checkinCheck?.status === 'already') return `「${account.label}」官方状态已确认今日已签到。`
+        if (result?.checkinCheck?.status === 'unavailable') return `「${account.label}」目前没有可领取的签到活动。`
+        return `「${account.label}」签到状态已重新查询，请查看账号行。`
+      })
+      return h('div', { className: 'dbd-pool-checkin dbd-checkin-row' },
+        h('span', { className: 'dbd-checkin-pill', 'data-success': signed, title: checkin?.message || (checking ? '正在检查今日签到状态' : checkHint || '签到状态按北京时间更新') }, signed ? h(Icon, { name: 'check', size: 11 }) : null, label),
+        retryable ? h(Button, { className: 'dbd-checkin-retry', disabled: !!busy || isLoggingIn(login), busy: busy === '/checkin', 'aria-label': `单独重试签到 — ${account.label}`, title: '仅对已确认可安全重试的失败开放', onClick: retry }, busy === '/checkin' ? '重试中…' : '重试签到') : null,
+        review ? h(Button, { className: 'dbd-checkin-retry', disabled: !!busy || isLoggingIn(login), busy: busy === '/checkin/status', 'aria-label': `检查豆包签到状态 — ${account.label}`, title: '只读检查官方今日签到状态，不会提交领取', onClick: inspectStatus }, busy === '/checkin/status' ? '检查中…' : '检查状态') : null,
+        isError ? h('p', { className: 'dbd-checkin-message dbd-checkin-error', 'data-state': review ? 'review' : blocked ? 'blocked' : retryable ? 'retry' : undefined, role: 'status', 'aria-label': account.label + (queryFailed && !claimError ? '的签到查询失败原因' : '的签到失败原因') }, message, review && !/重[复提]|再次提交/.test(message) ? ' 请先检查状态，确认前不要再次提交。' : '') : null)
     }
     function parseQuery(value) {
       let query
@@ -842,7 +999,6 @@ window.__ModuleLoader__.load({
     }
     function modelBadges(model) {
       const tags = String(model?.badge || '').split(' · ').map((text) => text.trim()).filter(Boolean)
-      if (requiresSubscription(model)) tags.push('订阅专享')
       return [...new Set(tags)].map((text) => ({ text, promo: /新上线|限时优惠|小额免费/.test(text) }))
     }
     function requiresSubscription(model) {
@@ -942,6 +1098,18 @@ window.__ModuleLoader__.load({
         error ? h('div', { className: 'dbd-flash dbd-flash-error', role: 'alert' }, error) : null,
         h('div', { className: 'dbd-modal-actions' }, h(Button, { onClick: onClose, disabled: busy }, '取消'), h(Button, { type: 'submit', variant: 'primary', busy, disabled: busy }, busy ? '处理中…' : '保存名称'))))
     }
+    function testResultLabel(testResult) {
+      return testResult.capability === 'image-input' ? '图片输入识别通过' : testResult.capability === 'reasoning' ? testResult.reasoningVisible ? '思考请求完成，已返回思考内容' : '思考请求完成，豆包未返回可见思考内容' : testResult.capability === 'image-generation' ? '生图通过' : '文本请求通过'
+    }
+    function profileKey(state) {
+      return state?.modelProfilesSupported === true && state.autoSwitch !== true ? state.activeAccountId : null
+    }
+    function afterSelection(previous, next) {
+      if (profileKey(previous) === profileKey(next)) return next
+      // The completed write confirms only the selected account. Never display
+      // the previous account's settings under a different account label.
+      return { ...next, models: [], modelStatePending: true }
+    }
     function SettingsPage() {
       const [tab, setTab] = useState('accounts')
       const [state, setState] = useState(null)
@@ -949,21 +1117,27 @@ window.__ModuleLoader__.load({
       stateRef.current = state
       const [models, setModels] = useState([])
       const [modelSaveStatus, setModelSaveStatus] = useState(null)
+      const [modelConflict, setModelConflict] = useState(null)
       const [modelTestResults, setModelTestResults] = useState({})
       const [modelTestRun, setModelTestRun] = useState(null)
+      const [modelTestStopRequested, setModelTestStopRequested] = useState(false)
       const [login, setLogin] = useState({ state: 'idle' })
       const [quota, setQuota] = useState(null)
       const [quotaError, setQuotaError] = useState('')
       const [quotaLoading, setQuotaLoading] = useState(false)
+      const [desktopSyncRevision, setDesktopSyncRevision] = useState(0)
       const [loadError, setLoadError] = useState('')
       const [flash, setFlash] = useState(null)
       const [busy, setBusy] = useState('')
+      const [switchingId, setSwitchingId] = useState(null)
+      const [checkingInId, setCheckingInId] = useState(null)
       const [exportingAccountId, setExportingAccountId] = useState(null)
       const [exportFallback, setExportFallback] = useState(false)
       const [exportSelection, setExportSelection] = useState('')
       const [modal, setModal] = useState(null)
       const [search, setSearch] = useState('')
       const [modelFilter, setModelFilter] = useState('all')
+      const [showModelExtras, setShowModelExtras] = useState(false)
       const [activityOnlyErrors, setActivityOnlyErrors] = useState(false)
       const [activityCopy, setActivityCopy] = useState(null)
       const [diagnostic, setDiagnostic] = useState(null)
@@ -981,13 +1155,36 @@ window.__ModuleLoader__.load({
       // Every state refresh must see edits made while its request was pending.
       const modelDraftDirty = useRef(false)
       const modelDraftRevision = useRef(0)
+      const modelDraftBase = useRef([])
+      const modelDrafts = useRef(new Map())
+      const modelsRef = useRef(models)
+      modelsRef.current = models
       const modelTestController = useRef(null)
+      const modelTestStopRequestedRef = useRef(false)
       const accountImportInput = useRef(null)
       const modalRef = useRef(null)
       modalRef.current = modal
       const applyState = useCallback((data, replaceModels = false) => {
         validateState(data)
-        const adoptModels = replaceModels || !modelDraftDirty.current
+        const previousKey = profileKey(stateRef.current)
+        const nextKey = profileKey(data)
+        const switched = stateRef.current && (previousKey !== nextKey || stateRef.current.modelStatePending)
+        const adoptModels = replaceModels || switched || !modelDraftDirty.current
+        const drafts = modelDrafts.current
+        for (const key of drafts.keys()) if (key && !data.accounts.some(account => account.id === key)) drafts.delete(key)
+        let restored
+        if (switched) {
+          if (modelDraftDirty.current && (!previousKey || data.accounts.some(account => account.id === previousKey))) {
+            drafts.set(previousKey, { models: modelsRef.current, base: modelDraftBase.current, revision: modelDraftRevision.current })
+          }
+          if (!data.modelStatePending) { restored = drafts.get(nextKey); drafts.delete(nextKey) }
+          setModelConflict(null)
+          setModelTestResults({})
+          const message = restored ? '已恢复此配置的本地草稿，请核对后保存。'
+            : drafts.has(previousKey) ? previousKey ? '模型草稿已暂存，切回原账号可继续编辑。' : '默认模型草稿已暂存，切回默认配置可继续编辑。' : ''
+          setModelSaveStatus(message ? { state: 'info', text: message } : null)
+          modelDraftDirty.current = Boolean(restored)
+        }
         const sequence = stateQuotaReads.current.get(data) ?? ++quotaReadSequence.current
         const previous = latestQuota.current
         // State and quota requests can complete in either order, including around passive effects.
@@ -1000,6 +1197,7 @@ window.__ModuleLoader__.load({
           setQuota(nextQuota); setQuotaError(error); setQuotaLoading(false)
         }
         setState(data)
+        setFlash(previous => previous?.syncedId && previous.syncedId !== data.activeAccountId ? null : previous)
         // A directory refresh can replace the configuration behind an existing ID.
         setModelTestResults((previous) => {
           const entries = Object.entries(previous)
@@ -1009,8 +1207,10 @@ window.__ModuleLoader__.load({
           return valid.length === entries.length ? previous : Object.fromEntries(valid)
         })
         if (adoptModels) {
-          modelDraftRevision.current = Number.isSafeInteger(data.modelRevision) && data.modelRevision >= 0 ? data.modelRevision : 0
-          setModels(data.models.map((model) => ({ ...model })))
+          const revision = Number.isSafeInteger(data.modelRevision) && data.modelRevision >= 0 ? data.modelRevision : 0
+          modelDraftRevision.current = restored && JSON.stringify(restored.base) !== JSON.stringify(data.models) ? restored.revision : revision
+          modelDraftBase.current = restored?.base || data.models
+          setModels((restored?.models || data.models).map((model) => ({ ...model })))
         }
         loginRef.current = data.login || { state: 'idle' }
         setLogin(loginRef.current)
@@ -1122,16 +1322,19 @@ window.__ModuleLoader__.load({
           }
         }).finally(() => { if (current()) setQuotaLoading(false) })
         return () => { disposed = true; controller.abort() }
-      }, [state?.activeAccountId, state?.accountVersions?.[state.activeAccountId]])
+      }, [state?.activeAccountId, state?.accountVersions?.[state.activeAccountId], desktopSyncRevision])
       const dirty = state ? JSON.stringify(models) !== JSON.stringify(state.models) : false
       const activeQuota = quota || state?.accounts.find((account) => account.id === state.activeAccountId)?.quota || null
       modelDraftDirty.current = dirty
       const closeModal = useCallback(() => { if (!busyRef.current) { modalRef.current = null; setModal(null) } }, [])
       const run = async (path, data, success, replaceModels = false, signal) => {
-        if (busyRef.current || (['/login/start', '/accounts/verify'].includes(path) && isLoggingIn(loginRef.current))) return null
+        const syncing = path === '/accounts/activate' && data.syncDesktop === true
+        if (busyRef.current || ((syncing || ['/login/start', '/accounts/verify'].includes(path)) && isLoggingIn(loginRef.current))) return null
         if (path === '/login/confirm' && (!isLoggingIn(loginRef.current) || !loginRef.current.verification || !loginRef.current.awaitingConfirmation)) return null
         busyRef.current = true; stateRevision.current += 1; setBusy(path); setFlash(null)
-        if (path.startsWith('/quota') || path === '/accounts/check' || path === '/checkin/all' || path === '/checkin/settings') {
+        if (syncing) setSwitchingId(data.id)
+        if (path === '/checkin' || path === '/checkin/status') setCheckingInId(data.id)
+        if (path.startsWith('/quota') || path === '/accounts/check' || path.startsWith('/checkin')) {
           // The superseded GET can no longer release its loading indicator, even on failure.
           quotaRevision.current += 1
           setQuotaLoading(false)
@@ -1140,27 +1343,40 @@ window.__ModuleLoader__.load({
         let confirmed = null
         try {
           const result = await request(path, data, signal)
-          if (!mounted.current || signal?.aborted) return null
+          if (!mounted.current || signal?.aborted) {
+            if (syncing) accountsChanged()
+            return null
+          }
+          if (syncing) {
+            quotaRevision.current += 1
+            setQuotaLoading(false)
+          }
           // Full state responses include the last login status even for unrelated actions.
           if ((path.startsWith('/login/') || path === '/accounts/verify') && result.login) {
             loginRef.current = result.login; setLogin(result.login)
             if (result.login.state === 'error') throw new Error(result.login.message || '登录验证失败，请重新登录。')
           }
-          confirmed = result
+          confirmed = syncing && !desktopConfirmed(result) ? null : result
           if (path === '/activities/clear') {
             setActivityOnlyErrors(false); setActivityCopy(null)
             setState((previous) => ({ ...previous, activities: [] }))
           }
           // Notify other views as soon as the write is confirmed, even if our refresh fails.
-          if (path.startsWith('/accounts/') || path.startsWith('/quota') || path === '/checkin/all' || path === '/checkin/settings') accountsChanged()
+          if (path.startsWith('/accounts/') || path.startsWith('/quota') || path.startsWith('/checkin')) accountsChanged()
           // Confirmed transitions need no state read; polling loads the saved account.
           if ((['/login/start', '/accounts/verify', '/login/confirm'].includes(path) && isLoggingIn(result.login)) || (path === '/login/cancel' && result.login?.state === 'cancelled')) { reportSuccess(result); return result }
-          const next = (path === '/quotas/refresh' || path === '/checkin/all' || path === '/checkin/settings' || path === '/accounts/auto-switch') && Array.isArray(result.accounts) ? result : await readState(signal)
+          const next = (path === '/quotas/refresh' || path.startsWith('/checkin') || path === '/accounts/auto-switch' || path === '/conversations/transfer') && Array.isArray(result.accounts) ? result : await readState(signal)
           if (!mounted.current || signal?.aborted) return null
           // Check-in errors describe claims. Only quota refresh errors belong in balance details.
           if (next) applyState(path === '/checkin/all' && next === result ? { ...next, errors: undefined } : next, replaceModels)
           if (result.quota) { setQuota(result.quota); setQuotaError('') }
-          reportSuccess(result)
+          if (!syncing) reportSuccess(result)
+          else if (!confirmed || next?.activeAccountId !== data.id) setFlash({ text: syncUnconfirmed, error: true })
+          else {
+            setFlash({ text: success, error: false, syncedId: data.id })
+            // Repairing a mismatch leaves the plugin account unchanged, so its quota needs a fresh read too.
+            if (state?.activeAccountId === data.id) setDesktopSyncRevision(previous => previous + 1)
+          }
           return result
         } catch (error) {
           if (!mounted.current || signal?.aborted) return null
@@ -1168,19 +1384,26 @@ window.__ModuleLoader__.load({
           if (confirmed && path === '/accounts/save') {
             setState((previous) => ({ ...previous, accounts: previous.accounts.map((account) => account.id === data.id ? { ...account, label: data.label } : account) }))
           } else if (confirmed && path === '/accounts/activate') {
-            applyState({ ...stateRef.current, activeAccountId: data.id, login: loginRef.current })
+            applyState(afterSelection(stateRef.current, { ...confirmedSelection(stateRef.current, data.id), login: loginRef.current }))
           } else if (confirmed && path === '/accounts/remove') {
             const current = stateRef.current
             const accounts = current.accounts.filter((account) => account.id !== data.id)
             const accountPoolIds = (current.accountPoolIds || []).filter((id) => id !== data.id)
             const activeAccountId = current.activeAccountId === data.id ? accounts[0]?.id ?? null : current.activeAccountId
             const accountCheckingIds = current.accountCheckingIds?.filter((id) => id !== data.id)
-            applyState({ ...current, accounts, accountPoolIds, accountCheckingIds, activeAccountId, autoSwitch: current.autoSwitch && !!accountPoolIds.length, login: loginRef.current })
+            applyState(afterSelection(current, { ...current, accounts, accountPoolIds, accountCheckingIds, activeAccountId, autoSwitch: current.autoSwitch && !!accountPoolIds.length, login: loginRef.current }))
           }
-          setFlash({ text: confirmed ? `操作已完成，但页面状态刷新失败。请刷新页面确认结果。${error.message}` : error.message, error: true })
+          if (path === '/checkin') {
+            // A failed POST may already have crossed the submission barrier.
+            // Invalidate the old retry affordance even if the read also fails.
+            setState(previous => ({ ...previous, checkinPlans: { ...previous.checkinPlans, [data.id]: { state: 'review' } } }))
+            try { const next = await readState(signal); if (next) applyState(next) } catch { /* Keep the conservative local state. */ }
+          }
+          if (syncing && confirmed) setFlash({ text: `${success}页面状态刷新失败。${error.message}`, error: true, syncedId: data.id })
+          else setFlash({ text: confirmed ? `操作已完成，但页面状态刷新失败。请刷新页面确认结果。${error.message}` : error.message, error: true })
           return confirmed
         }
-        finally { busyRef.current = false; if (mounted.current) setBusy('') }
+        finally { busyRef.current = false; if (mounted.current) { setBusy(''); if (syncing) setSwitchingId(null); setCheckingInId(null) } }
       }
       useEffect(() => {
         if (!state || openingCheckStarted.current) return
@@ -1249,34 +1472,53 @@ window.__ModuleLoader__.load({
           const rows = Array.isArray(result.results) ? result.results : []
           const count = (status) => rows.filter((row) => row.ok && row.checkin?.status === status).length
           const failedRows = rows.filter((row) => !row.ok)
+          const reviewCount = Number.isSafeInteger(result.reviewCount) && result.reviewCount > 0 ? result.reviewCount : 0
+          const blockedCount = Number.isSafeInteger(result.blockedCount) && result.blockedCount > 0 ? result.blockedCount : 0
           const labels = failedRows.slice(0, 5).map((row) => result.accounts?.find((account) => account.id === row.accountId)?.label || '账号')
           const remainder = failedRows.length > labels.length ? `等 ${failedRows.length} 个账号` : ''
           const reasons = [...new Set(failedRows.map((row) => checkinFailureMessage(row.error)))]
           const failureDetails = reasons.slice(0, 3).map((reason) => reason.replace(/[。；;]+$/, '')).join('；') + (reasons.length > 3 ? '；其余原因请查看对应账号行' : '')
-          return { text: `多账号签到完成：新增领取 ${count('success')} 个，今日已签到 ${count('already')} 个，无可领取活动 ${count('unavailable')} 个，失败 ${failedRows.length} 个。${failedRows.length ? `未完成：${labels.join('、')}${remainder}。失败原因：${failureDetails}。请核对结果后再点击一键签到；已完成账号会自动跳过。` : ''}`, error: failedRows.length > 0 }
+          const skipped = `${reviewCount ? `待核对 ${reviewCount} 个（不会重提），` : ''}${blockedCount ? `需先处理 ${blockedCount} 个，` : ''}`
+          return { text: `多账号签到完成：新增领取 ${count('success')} 个，今日已签到 ${count('already')} 个，无可领取活动 ${count('unavailable')} 个，${skipped}失败 ${failedRows.length} 个。${failedRows.length ? `未完成：${labels.join('、')}${remainder}。失败原因：${failureDetails}。请查看账号行中的安全重试或状态核验操作。` : ''}`, error: failedRows.length > 0 }
         })
       }
       const editModel = (id, property, value) => {
         // Bind the first edit before a pending state read can publish a newer version.
-        if (!modelDraftDirty.current) modelDraftRevision.current = Number.isSafeInteger(state.modelRevision) && state.modelRevision >= 0 ? state.modelRevision : 0
+        if (!modelDraftDirty.current) {
+          modelDraftRevision.current = Number.isSafeInteger(state.modelRevision) && state.modelRevision >= 0 ? state.modelRevision : 0
+          modelDraftBase.current = state.models
+        }
         modelDraftDirty.current = true
+        setModelConflict(null)
         setModelSaveStatus(null)
         setModels((list) => list.map((m) => m.id === id ? { ...m, [property]: value, ...(property === 'reasoning' && !value ? { defaultReasoningEffort: undefined } : {}) } : m))
         setModelTestResults((previous) => { const next = { ...previous }; delete next[id]; return next })
+      }
+      const applyModelPreset = (model, preset) => {
+        if (!model.reasoning || !model.reasoningLevels?.length) return
+        const levels = model.reasoningLevels
+        const selected = preset === 'low' ? levels[0] : preset === 'deep' ? levels.at(-1) : levels[Math.floor((levels.length - 1) / 2)]
+        editModel(model.id, 'thinking', 'enabled')
+        if (selected) editModel(model.id, 'defaultReasoningEffort', selected.id)
       }
       const saveModels = async () => {
         if (busyRef.current || !dirty) return
         const error = validateModels(models)
         if (error) { setModelSaveStatus({ state: 'error', text: error }); return }
+        const baseModels = modelDraftBase.current.map((model) => ({ ...model }))
         const submitted = models.map((m) => ({ ...m, contextWindow: Number(m.contextWindow), maxTokens: Number(m.maxTokens) }))
         const expectedRevision = modelDraftRevision.current
         busyRef.current = true; stateRevision.current += 1; setBusy('/models/save'); setFlash(null)
         setModelSaveStatus({ state: 'saving', text: '正在保存模型配置…' })
         let saved = false
         try {
-          const result = await request('/models/save', { models: submitted, expectedRevision })
+          const result = await request('/models/save', { models: submitted, expectedRevision, expectedAccountId: state.activeAccountId })
           saved = true
           if (!mounted.current) return
+          if (profileKey(stateRef.current) !== profileKey(state)) {
+            modelDrafts.current.delete(profileKey(state))
+            return
+          }
           // The POST confirms persistence; a failed follow-up read must not imply another save is needed.
           const revision = Number.isSafeInteger(result.modelRevision) && result.modelRevision >= 0 ? result.modelRevision : expectedRevision + 1
           modelDraftRevision.current = revision
@@ -1286,22 +1528,60 @@ window.__ModuleLoader__.load({
           setModelSaveStatus({ state: 'saving', text: '配置已保存，正在刷新列表…' })
           const next = await readState()
           if (!mounted.current) return
-          if (next) applyState(next, true)
+          if (next) { applyState(next, true); if (profileKey(next) !== profileKey(state)) return }
+          setModelConflict(null)
           setModelSaveStatus({ state: 'success', text: '工作模型配置已保存，已通知 Harness 更新列表。' })
         } catch (error) {
           if (!saved && error.code === 'MODEL_CONFIG_CONFLICT') {
             // Refresh only the remote baseline; the conflicting local draft keeps
             // its original version until the user explicitly discards it.
-            let refreshed = false
-            try { const next = await readState(); if (mounted.current && next) { applyState(next); refreshed = true } } catch { /* A later read can refresh the baseline. */ }
-            if (mounted.current) setModelSaveStatus({ state: 'error', text: '模型配置已在其他页面或目录同步中更新，本次未保存，草稿已保留。' + (refreshed ? '请点击「放弃修改」载入最新配置后重新调整。' : '最新配置读取失败，请重新加载页面后确认；本次不会自动重试保存。') })
+            let latestModels
+            try { const next = await readState(); if (mounted.current && next) { applyState(next); if (profileKey(next) !== profileKey(state)) return; latestModels = next.models } } catch { /* A later read can refresh the baseline. */ }
+            if (latestModels && mounted.current) {
+              const labels = { enabled: '启用状态', images: '图片输入', reasoning: '思考能力', thinking: '思考设置', defaultReasoningEffort: '默认推理强度', contextWindow: '上下文预算', maxTokens: '默认输出' }
+              const valueLabel = (model, field) => {
+                const value = model[field]
+                if (value === undefined) return '未设置'
+                if (field === 'enabled' || field === 'images' || field === 'reasoning') return value ? '开启' : '关闭'
+                if (field === 'thinking') return ({ auto: '豆包默认', enabled: '开启', disabled: '关闭' })[value] || String(value)
+                if (field === 'contextWindow' || field === 'maxTokens') return formatModelTokens(value)
+                if (field === 'defaultReasoningEffort') return model.reasoningLevels?.find((level) => level.id === value)?.name || String(value)
+                return String(value)
+              }
+              const differences = []
+              for (const local of submitted) {
+                const remote = latestModels.find((item) => item.id === local.id)
+                if (!remote) { differences.push(`${local.name}：最新配置中已移除该模型`) ; continue }
+                for (const field of Object.keys(labels)) if (JSON.stringify(local[field]) !== JSON.stringify(remote[field])) differences.push(`${local.name} · ${labels[field]}：你的草稿「${valueLabel(local, field)}」；最新配置「${valueLabel(remote, field)}」`)
+              }
+              for (const remote of latestModels) if (!submitted.some((item) => item.id === remote.id)) differences.push(`${remote.name}：最新配置中新加入该模型`)
+              setModelConflict({ differences: differences.length ? differences : ['模型目录或账号偏好版本已更新，当前可编辑选项没有差异。'], baseModels, submitted })
+            }
+            if (mounted.current) setModelSaveStatus({ state: 'error', text: '模型配置已在其他页面或目录同步中更新，本次未保存，草稿已保留。' + (latestModels ? '请先查看差异，再决定放弃修改或手动重新调整。' : '最新配置读取失败，请重新加载页面后确认；本次不会自动重试保存。') })
             return
           }
           if (mounted.current) setModelSaveStatus({ state: saved ? 'warning' : 'error', text: saved ? `配置已保存，但页面状态刷新失败。请重新加载页面确认。${error.message}` : `保存失败：${error.message}` })
         } finally { busyRef.current = false; if (mounted.current) setBusy('') }
       }
-      const discover = () => { if (dirty && !window.confirm('同步目录将重新载入模型列表，未保存的修改会丢失。继续？')) return; setModelSaveStatus(null); setModelTestResults({}); void run('/models/discover', {}, (r) => `工作模型目录已同步${r.count !== undefined ? ` · ${r.count} 个模型` : ''}。`, true) }
-      const testModels = async (targets, batch = false) => {
+      const rebaseModelDraft = () => {
+        if (!modelConflict || !Array.isArray(state?.models)) return
+        const editable = ['enabled', 'images', 'reasoning', 'thinking', 'defaultReasoningEffort', 'contextWindow', 'maxTokens']
+        const nextModels = state.models.map((remote) => {
+          const base = modelConflict.baseModels.find((item) => item.id === remote.id)
+          const local = modelConflict.submitted.find((item) => item.id === remote.id)
+          if (!base || !local) return { ...remote }
+          const changes = Object.fromEntries(editable.filter((field) => JSON.stringify(base[field]) !== JSON.stringify(local[field])).map((field) => [field, local[field]]))
+          return { ...remote, ...changes }
+        })
+        modelDraftRevision.current = Number.isSafeInteger(state.modelRevision) && state.modelRevision >= 0 ? state.modelRevision : 0
+        modelDraftDirty.current = true
+        modelDraftBase.current = state.models
+        setModels(nextModels)
+        setModelConflict(null)
+        setModelSaveStatus({ state: 'warning', text: '已把本地改动合并到最新配置。请核对后保存。' })
+      }
+      const discover = () => { if (dirty && !window.confirm('同步目录将重新载入模型列表，未保存的修改会丢失。继续？')) return; setModelConflict(null); setModelSaveStatus(null); setModelTestResults({}); void run('/models/discover', {}, (r) => `工作模型目录已同步${r.count !== undefined ? ` · ${r.count} 个模型` : ''}。`, true) }
+      const testModels = async (targets, batch = false, capability = targets[0]?.id === 'image-gen' ? 'image-generation' : 'text') => {
         if (busyRef.current || !targets.length || !state?.accounts.some((account) => account.id === state.activeAccountId)) return
         const accountId = state.activeAccountId
         const accountSessionVersion = state.accountVersions?.[accountId]
@@ -1310,29 +1590,46 @@ window.__ModuleLoader__.load({
         const accountBinding = typeof accountSessionVersion === 'string' && accountSessionVersion ? { accountId, accountSessionVersion } : {}
         const expectedRevision = Number.isSafeInteger(state.modelRevision) && state.modelRevision >= 0 ? state.modelRevision : undefined
         const savedModels = new Map(state.models.map((model) => [model.id, model]))
+        if (!['text', 'image-input', 'reasoning', 'image-generation'].includes(capability)) return
+        if (capability === 'image-input' && targets.some((model) => model.id === 'image-gen' || !model.images)) return
+        if (capability === 'reasoning' && targets.some((model) => !model.reasoning)) return
+        if (capability === 'image-generation' && targets.some((model) => model.id !== 'image-gen')) return
         if ((batch && dirty) || targets.some((model) => JSON.stringify(model) !== JSON.stringify(savedModels.get(model.id)))) {
           setFlash({ text: '请先保存模型配置，再进行测试。', error: true }); return
         }
         const controller = new AbortController()
         modelTestController.current = controller
         busyRef.current = true; stateRevision.current += 1; setBusy('/models/test'); setFlash(null)
+        modelTestStopRequestedRef.current = false; setModelTestStopRequested(false)
         setModelTestRun({ batch, completed: 0, total: targets.length })
-        setModelTestResults((previous) => ({ ...previous, ...Object.fromEntries(targets.map((model) => [model.id, { state: 'waiting' }])) }))
+        setModelTestResults((previous) => ({ ...previous, ...Object.fromEntries(targets.map((model) => [model.id, { state: 'waiting', capability }])) }))
         const results = []
+        let singleTestResult
         let stopReason = ''
         try {
           for (const model of targets) {
+            if (modelTestStopRequestedRef.current) { stopReason = '已按你的要求停止后续测试'; break }
             if (!mounted.current || controller.signal.aborted) return
-            setModelTestResults((previous) => ({ ...previous, [model.id]: { state: 'testing' } }))
+            setModelTestResults((previous) => ({ ...previous, [model.id]: { state: 'testing', capability } }))
             let result
             try {
-              const response = await request('/models/test', { id: model.id, ...accountBinding, expectedRevision }, controller.signal)
+              const response = await request('/models/test', { id: model.id, ...(capability !== 'text' ? { capability } : {}), ...accountBinding, expectedRevision }, controller.signal)
               if ((response.accountId !== undefined && response.accountId !== accountId) || (accountBinding.accountSessionVersion && response.accountSessionVersion !== undefined && response.accountSessionVersion !== accountSessionVersion)) {
                 const error = new Error('模型测试返回的账号或登录会话与本批次不一致，请刷新后重试。')
                 error.code = 'ACCOUNT_CHANGED'
                 throw error
               }
-              result = { state: 'success', latencyMs: response.latencyMs }
+              if ((capability !== 'text' || response.capability !== undefined) && response.capability !== capability) throw new Error('返回的测试类型不匹配，请更新插件并重新测试。')
+              const images = (capability === 'image-generation' && Array.isArray(response.images) ? response.images : []).filter((image) => {
+                if (typeof image?.url !== 'string' || image.url.length > 8192) return false
+                try {
+                  const url = new URL(image.url)
+                  return url.protocol === 'https:' && !url.port && url.pathname.length > 1 && !url.username && !url.password
+                    && /(?:^|\.)(?:byteimg\.com|bytedance\.com|bytedancevod\.com|bytecdn\.cn|volces\.com|doubao\.com)$/.test(url.hostname)
+                } catch { return false }
+              }).slice(0, 4)
+              if (capability === 'image-generation' && !images.length) throw new Error('生图测试未返回有效的豆包图片，请稍后重试。')
+              result = { state: 'success', capability: response.capability || capability, latencyMs: response.latencyMs, accountId: response.accountId || accountId, ...(typeof response.reasoningVisible === 'boolean' ? { reasoningVisible: response.reasoningVisible } : {}), ...(images.length ? { images } : {}) }
             } catch (error) {
               if (error?.name === 'AbortError' || controller.signal.aborted || !mounted.current) return
               if (error?.code === 'ACCOUNT_CHANGED' || error?.code === 'MODEL_CONFIG_CONFLICT') {
@@ -1340,13 +1637,18 @@ window.__ModuleLoader__.load({
                 setModelTestResults((previous) => Object.fromEntries(Object.entries(previous).filter(([, value]) => !['waiting', 'testing'].includes(value.state))))
                 break
               }
-              result = { state: 'error', error: error.message }
+              result = { state: 'error', capability, error: error.message }
             }
             if (!mounted.current || controller.signal.aborted) return
             results.push({ model, ...result })
             setModelTestResults((previous) => ({ ...previous, [model.id]: { ...result, config: JSON.stringify(model) } }))
+            if (!batch) singleTestResult = result
             setModelTestRun({ batch, completed: results.length, total: targets.length })
           }
+          if (modelTestStopRequestedRef.current && results.length < targets.length) stopReason = '已按你的要求停止后续测试'
+          const completedIds = new Set(results.map((result) => result.model.id))
+          const skipped = targets.filter((model) => !completedIds.has(model.id))
+          if (skipped.length && modelTestStopRequestedRef.current) setModelTestResults((previous) => ({ ...previous, ...Object.fromEntries(skipped.map((model) => [model.id, { state: 'not-tested', capability, config: JSON.stringify(model) }])) }))
           let refreshError = ''
           try {
             const next = await readState(controller.signal)
@@ -1359,13 +1661,15 @@ window.__ModuleLoader__.load({
           const passed = results.filter((result) => result.state === 'success').length
           const failed = results.length - passed
           const first = results[0]
-          const text = stopReason ? `测试已停止：${stopReason}${results.length + 1 < targets.length ? '；剩余模型未发送' : ''}。` : batch ? `启用模型测试完成：${passed} 个通过，${failed} 个失败。` : passed ? `模型测试通过 · ${first.model.name}${Number.isFinite(first.latencyMs) ? ` · ${first.latencyMs} ms` : ''}。` : `「${first.model.name}」测试失败：${first.error}`
-          setFlash({ text: `${text}${refreshError ? ` ${refreshError}` : ''}`, error: !!stopReason || failed > 0 || !!refreshError })
+          const text = stopReason ? `测试已停止，${stopReason}。${batch ? `已测 ${results.length} 个，剩余模型未发送（${skipped.length} 个）。` : ''}` : batch ? `启用模型测试完成：${passed} 个通过，${failed} 个失败。` : passed ? `${testResultLabel(first)} · ${first.model.name}${Number.isFinite(first.latencyMs) ? ` · ${first.latencyMs} ms` : ''}。` : `「${first.model.name}」测试失败：${first.error}`
+          setFlash({ text: `${text}${refreshError ? ` ${refreshError}` : ''}`, error: (!!stopReason && !modelTestStopRequestedRef.current) || failed > 0 || !!refreshError })
         } finally {
           if (modelTestController.current === controller) modelTestController.current = null
           busyRef.current = false
-          if (mounted.current) { setBusy(''); setModelTestRun(null) }
+          modelTestStopRequestedRef.current = false
+          if (mounted.current) { setBusy(''); setModelTestRun(null); setModelTestStopRequested(false) }
         }
+        return batch ? undefined : singleTestResult
       }
       const copyDiagnostic = async () => {
         if (busyRef.current) return
@@ -1374,40 +1678,37 @@ window.__ModuleLoader__.load({
         catch (error) { if (mounted.current) setFlash({ text: error.message, error: true }) }
         finally { busyRef.current = false; if (mounted.current) setBusy('') }
       }
+      const syncDesktop = supportsDesktopSwitch(state)
       const accountPanel = () => h(React.Fragment, null,
         h('input', { ref: accountImportInput, type: 'file', hidden: true, accept: '.json,application/json', 'aria-label': '账号备份文件', disabled: !!busy || isLoggingIn(login), onChange: importAccounts }),
         h('div', { className: 'dbd-section-head' },
-          h('div', null, h('div', { className: 'dbd-pool-title' }, h('h2', null, state.accountSwitchSupported === false ? '账号库' : '账号池'), state.autoSwitch === true ? h('span', { className: 'dbd-pool-member-count' }, '已入池 ' + (state.accountPoolIds || []).length + ' / ' + state.accounts.length) : null)),
-          h('label', { className: 'dbd-account-switch-label' }, '自动切换', h('button', { type: 'button', role: 'switch', className: 'dbd-auto-switch', 'aria-label': '账号自动切换', 'aria-checked': state.autoSwitch === true, 'aria-busy': busy === '/accounts/auto-switch', 'aria-describedby': 'dbd-pool-routing-description dbd-pool-routing-hint', disabled: !!busy || isLoggingIn(login) || !state.accounts.length || state.accountSwitchSupported === false, onClick: () => { if (state.accountSwitchSupported === false) return null; const enabled = state.autoSwitch !== true; return run('/accounts/auto-switch', { enabled }, enabled ? '已开启自动切换。' : '已关闭自动切换。') } }))),
+          h('div', null, h('div', { className: 'dbd-pool-title' }, h('h2', null, state.accountSwitchSupported === false ? '账号库' : '账号池'), state.accountSwitchSupported !== false && state.autoSwitch === true ? h('span', { className: 'dbd-pool-member-count' }, '已入池 ' + (state.accountPoolIds || []).length + ' / ' + state.accounts.length) : null)),
+          state.accountSwitchSupported !== false ? h('label', { className: 'dbd-account-switch-label' }, '自动切换', h('button', { type: 'button', role: 'switch', className: 'dbd-auto-switch', 'aria-label': '账号自动切换', 'aria-checked': state.autoSwitch === true, 'aria-busy': busy === '/accounts/auto-switch', 'aria-describedby': 'dbd-pool-routing-description dbd-pool-routing-hint', disabled: !!busy || isLoggingIn(login) || !state.accounts.length, onClick: () => { const enabled = state.autoSwitch !== true; return run('/accounts/auto-switch', { enabled }, enabled ? '已开启自动切换。' : '已关闭自动切换。') } })) : null),
+        syncDesktop && state.accountSwitchSupported === false ? h(React.Fragment, null,
+          h('p', { id: 'dbd-pool-routing-description', className: 'dbd-routing-note' }, '「一起切换」会先在豆包客户端选择账号，核对成功后插件再切换。两边账号不一致时，点「同步到豆包」。'),
+          h('p', { id: 'dbd-pool-routing-hint', className: 'dbd-routing-note' }, '账号检查和额度刷新仅针对当前账号。暂不支持自动切换。'))
+        : h(React.Fragment, null,
         h('p', { id: 'dbd-pool-routing-description', className: 'dbd-routing-note', 'data-enabled': state.autoSwitch === true }, state.accountSwitchSupported === false ? '当前请求使用手动选择的账号，请保持官方客户端登录同一账号。' : '仅在尚未开始回复、推理或工具处理时，遇到明确的账号额度不足或账号级限流才从勾选账号中重试；每个账号每轮最多尝试一次。'),
         h('p', { id: 'dbd-pool-routing-hint', className: 'dbd-routing-note' }, state.accountSwitchSupported === false ? (state.accountSwitchUnsupportedReason || '当前连接仅支持官方客户端已登录的同一账号，多账号自动接续暂不可用。') : !state.accounts.length ? '请先添加账号，再开启自动切换。' : state.autoSwitch !== true ? '关闭时使用手动选择的当前账号；开启后可勾选参与账号，检查和签到仍覆盖全部账号。' : !(state.accountPoolIds || []).includes(state.activeAccountId) ? '当前账号未入池，新请求仅使用勾选账号；已运行请求保持原账号，自动选择不会改变手动当前账号。' : '仅使用勾选账号，池内当前账号优先；至少保留一个成员，新增账号默认不入池。自动选择不会改变手动当前账号。'),
-        state.accountSwitchSupported === false ? h('p', { className: 'dbd-routing-note', role: 'status' }, `当前连接所选账号：${state.accounts.find((account) => account.id === state.activeAccountId)?.label || '尚未选择'}。账号检查和额度刷新仅查询当前所选账号，请保持官方客户端登录同一账号。保存的其他账号可分别管理和签到。`) : null,
+        state.accountSwitchSupported === false ? h('p', { className: 'dbd-routing-note', role: 'status' }, `当前连接所选账号：${state.accounts.find((account) => account.id === state.activeAccountId)?.label || '尚未选择'}。账号检查和额度刷新仅查询当前所选账号，请保持官方客户端登录同一账号。保存的其他账号可分别管理和签到。`) : null),
         state.lastAccountSwitch ? h('p', { className: 'dbd-routing-last-switch', title: prettyTime(state.lastAccountSwitch.at) }, '上次自动选择：' + (state.accounts.find(a => a.id === state.lastAccountSwitch.fromId)?.label || '原账号') + ' → ' + (state.accounts.find(a => a.id === state.lastAccountSwitch.toId)?.label || '备用账号') + ' · ' + ({ selection: '当前账号未入池', insufficient: '账号额度不足', rate_limited: '账号级限流' }[state.lastAccountSwitch.reason] || '账号选择')) : null,
         h('div', { className: 'dbd-actions dbd-pool-toolbar' },
           h(Button, { disabled: !!busy || !state.accounts.length || (state.accountSwitchSupported === false && !state.accounts.some((account) => account.id === state.activeAccountId)), busy: busy === '/accounts/check', onClick: () => run('/accounts/check', state.accountSwitchSupported === false ? { id: state.activeAccountId } : {}, state.accountSwitchSupported === false ? '当前账号的登录、额度和今日签到状态检查已完成。' : '登录、额度和今日签到状态检查已完成，请查看各账号结果。') }, state.accountSwitchSupported === false ? '检查当前账号' : '检查全部账号'),
-          state.checkinEnabled === true && state.accounts.length > 0 ? h(Button, { disabled: !!busy || isLoggingIn(login), busy: busy === '/checkin/all', 'aria-busy': busy === '/checkin/all', onClick: checkinAll }, busy === '/checkin/all' ? '逐个签到中…' : '一键签到') : null,
-          h(Button, { icon: 'refresh', disabled: !!busy || !state.accounts.length || quotaLoading, busy: busy === '/quotas/refresh', onClick: refreshQuota }, state.accountSwitchSupported === false ? '刷新当前账号额度' : '刷新额度'),
-          state.checkinEnabled === true ? h('label', { className: 'dbd-account-switch-label' }, '自动签到', h('button', { type: 'button', role: 'switch', className: 'dbd-auto-switch', 'aria-label': '自动签到', 'aria-checked': state.autoCheckin === true, 'aria-busy': busy === '/checkin/settings', 'aria-describedby': 'dbd-auto-checkin-hint', disabled: !!busy || isLoggingIn(login) || !state.accounts.length, onClick: () => { if (busyRef.current || isLoggingIn(loginRef.current) || !state.accounts.length) return null; const enabled = state.autoCheckin !== true; return run('/checkin/settings', { enabled }, enabled ? '已开启自动签到，每天北京时间 09:00 起补签今日未完成的账号。' : '已关闭自动签到。') } })) : null),
-        state.checkinEnabled === true ? h('p', { id: 'dbd-auto-checkin-hint', className: 'dbd-routing-note', 'data-enabled': state.autoCheckin === true }, '默认关闭。每天北京时间 09:00 起为全部账号自动签到；9 点后开启或启动插件会立即补签，已签到账号自动跳过。') : null,
+          h(Button, { icon: 'refresh', disabled: !!busy || !state.accounts.length || quotaLoading, busy: busy === '/quotas/refresh', onClick: refreshQuota }, state.accountSwitchSupported === false ? '刷新当前账号额度' : '刷新额度')),
+        state.checkinEnabled === true ? CheckinSummary({ state, busy, login, run, checkinAll }) : null,
         state.accounts.length ? h('div', { className: 'dbd-account-list' }, state.accounts.map((account) => {
           const active = account.id === state.activeAccountId, health = account.health || { state: 'unknown' }
           const requestState = state.accountRequests?.[account.id]
           const requestBlocked = requestState?.state === 'paused' || requestState?.state === 'cooldown'
           const accountQuota = active ? activeQuota : account.quota
           const accountQuotaError = (active ? quotaError : '') || state.errors?.[account.id]
-          const claim = checkinToday(account.checkin) ? account.checkin : null
-          const query = checkinToday(account.checkinCheck) ? account.checkinCheck : null
-          const claimed = claim && ['success', 'already'].includes(claim.status)
-          const checkin = claimed || (claim && (!query || Date.parse(claim.checkedAt) >= Date.parse(query.checkedAt))) ? claim : query
-          const signed = checkin && ['success', 'already'].includes(checkin.status)
+          const checkin = currentCheckin(account)
           const checking = (state.accountCheckingIds || []).includes(account.id)
-          const queryFailed = checkin === query && query?.status === 'error'
-          const checkinLabel = signed ? '今日已签' : checking ? '检查中…' : checkin?.status === 'error' ? queryFailed ? '签到查询失败' : '签到失败' : checkin?.status === 'unavailable' ? '暂无活动' : checkin?.status === 'pending' ? '今日未签' : '待检查'
+          const queryFailed = checkin === account.checkinCheck && checkin?.status === 'error'
           const quotaHint = state.accountSwitchSupported === false ? active ? '暂未获取额度，请点击「刷新当前账号额度」重试。' : '暂未获取额度，请先切换到此账号，再点击「刷新当前账号额度」。' : '暂未获取额度，请点击「刷新额度」重试。'
-          const checkinHint = state.accountSwitchSupported === false ? active ? '点击「检查当前账号」查询今日签到状态' : '请先切换到此账号，再点击「检查当前账号」查询今日签到状态' : '点击「检查全部账号」查询今日签到状态'
           return h('article', { className: 'dbd-account', 'data-account-id': account.id, 'data-active': active, key: account.id },
             h('div', { className: 'dbd-pool-identity' },
-              state.autoSwitch === true ? h('input', { type: 'checkbox', className: 'dbd-pool-member', 'aria-label': '将' + account.label + '加入自动切换账号池', 'aria-describedby': 'dbd-pool-routing-description dbd-pool-routing-hint', checked: (state.accountPoolIds || []).includes(account.id), disabled: !!busy || isLoggingIn(login) || ((state.accountPoolIds || []).length === 1 && (state.accountPoolIds || []).includes(account.id)), onChange: event => { const included = event.target.checked; const accountIds = included ? [...new Set([...(state.accountPoolIds || []), account.id])] : (state.accountPoolIds || []).filter(id => id !== account.id); return run('/accounts/auto-switch', { accountIds }, `${account.label} 已${included ? '加入' : '移出'}自动切换账号池。`) } }) : null,
+              state.accountSwitchSupported !== false && state.autoSwitch === true ? h('input', { type: 'checkbox', className: 'dbd-pool-member', 'aria-label': '将' + account.label + '加入自动切换账号池', 'aria-describedby': 'dbd-pool-routing-description dbd-pool-routing-hint', checked: (state.accountPoolIds || []).includes(account.id), disabled: !!busy || isLoggingIn(login) || ((state.accountPoolIds || []).length === 1 && (state.accountPoolIds || []).includes(account.id)), onChange: event => { const included = event.target.checked; const accountIds = included ? [...new Set([...(state.accountPoolIds || []), account.id])] : (state.accountPoolIds || []).filter(id => id !== account.id); return run('/accounts/auto-switch', { accountIds }, `${account.label} 已${included ? '加入' : '移出'}自动切换账号池。`) } }) : null,
               active ? h('span', { className: 'dbd-pool-current' }, '当前') : null,
               h('span', { className: 'dbd-account-name' }, account.label),
               h(Button, { className: 'dbd-pool-rename', disabled: !!busy, 'aria-label': '修改名称 ' + account.label, onClick: () => { if (!busyRef.current && !modalRef.current) setModal({ type: 'account', account }) } }, '修改名称')),
@@ -1423,14 +1724,16 @@ window.__ModuleLoader__.load({
               h('span', { className: 'dbd-health', title: requestBlocked ? requestState.message : health.message || '' }, h('span', { className: 'dbd-dot ' + (requestBlocked ? 'dbd-dot-bad' : health.state === 'available' ? 'dbd-dot-good' : health.state === 'unknown' ? '' : 'dbd-dot-bad') }), requestBlocked ? requestState.state === 'paused' ? '请求已暂停' : '请求冷却中' : healthNames[health.state] || '尚未检查'),
               h('span', null, health.checkedAt ? prettyTime(health.checkedAt) : '未检查'),
               h('span', { className: 'dbd-mono dbd-pool-session' }, account.sessionHint || '登录会话已保存')),
-            state.checkinEnabled === true ? h('div', { className: 'dbd-pool-checkin' }, h('span', { className: 'dbd-checkin-pill', 'data-success': !!signed, title: checkin?.message || (checking ? '正在检查今日签到状态' : checkinHint) }, signed ? h(Icon, { name: 'check', size: 11 }) : null, checkinLabel)) : null,
-            state.checkinEnabled === true && checkin?.status === 'error' ? h('p', { className: 'dbd-description dbd-checkin-error', role: 'status', 'aria-label': account.label + (queryFailed ? '的签到查询失败原因' : '的签到失败原因') }, checkinFailureMessage(checkin.message)) : null,
+            state.checkinEnabled === true ? AccountCheckinStatus({ account, checkin, checking, queryFailed, checkHint: state.accountSwitchSupported === false ? (active ? '点击「检查当前账号」查询今日签到状态' : '请先切换到此账号，再点击「检查当前账号」查询今日签到状态') : undefined, plan: state.checkinPlans?.[account.id], busy: checkingInId && checkingInId !== account.id ? 'other' : busy, login, run }) : null,
             requestBlocked ? h('div', { className: 'dbd-notice dbd-notice-warning', role: 'status', 'aria-label': account.label + '的请求状态', style: { gridColumn: '1 / -1', minWidth: 0, overflowWrap: 'anywhere' } }, h(Icon, { name: 'info', size: 15 }), h('div', { className: 'dbd-login-hint' },
               h('p', null, requestState.message),
               requestState.state === 'cooldown' && requestState.retryAt ? h('p', null, '预计可重试时间：' + prettyTime(requestState.retryAt) + '。到期后请手动重试。') : null,
               requestState.state === 'paused' ? h('div', { className: 'dbd-actions' }, h(Button, { disabled: !!busy || isLoggingIn(login), busy: busy === '/accounts/verify', 'aria-label': '打开官方验证页面 — ' + account.label, onClick: () => run('/accounts/verify', { id: account.id }) }, '打开官方验证页面')) : null)) : null,
             h('div', { className: 'dbd-actions dbd-pool-actions' },
-              h(Button, { disabled: !!busy || active, 'aria-label': '切换至 ' + account.label, onClick: () => run('/accounts/activate', { id: account.id }, '当前工作账号已切换，后续请求使用新账号。') }, '切换'),
+              h(Button, { disabled: !!busy || (syncDesktop ? isLoggingIn(login) : active), busy: switchingId === account.id, 'aria-busy': switchingId === account.id,
+                'aria-label': syncDesktop ? switchLabel(account, active) : '切换至 ' + account.label,
+                onClick: () => run('/accounts/activate', switchRequest(account.id, syncDesktop), syncDesktop ? switchSuccess(account) : '当前工作账号已切换，后续请求使用新账号。') },
+                switchingId === account.id ? '同步中…' : syncDesktop ? active ? '同步到豆包' : '一起切换' : '切换'),
               h(Button, { className: 'dbd-btn-danger', disabled: !!busy, 'aria-label': '移除账号 ' + account.label, onClick: () => { if (window.confirm('移除「' + account.label + '」及其本机登录会话？不会注销你的豆包账号。')) void run('/accounts/remove', { id: account.id }, '本机账号与登录会话已移除。') } }, '移除')))
         })) : h(Empty, { icon: 'accounts', title: '添加你的第一个豆包账号', text: '使用独立的 Chrome 或 Edge 窗口登录，连接后即可同步工作模型目录并查看额度。' }),
         h('div', { className: 'dbd-account-tools' },
@@ -1451,43 +1754,71 @@ window.__ModuleLoader__.load({
           isLoggingIn(login) ? h(Button, { disabled: !!busy, onClick: () => run('/login/cancel', {}, login.verification ? '账号验证已取消，本地暂停保持不变。' : '登录已取消。') }, login.verification ? '取消验证' : '取消登录') : login.verification ? null : h(Button, { disabled: !!busy, onClick: startLogin }, '重新登录')) : null,
         h('div', { className: 'dbd-footnote' }, h(Icon, { name: 'info', size: 13 }), h('span', null, (state.accountSwitchSupported === false ? '打开设置时，自动检查仅查询当前账号的登录、额度和今日签到状态。' : '添加账号后自动检查登录、额度和今日签到状态。') + '自动登录检查按账号每 24 小时最多一次；签到状态按北京时间每日更新，也可随时手动检查。点击积分可查看套餐明细。检查账号不会领取签到奖励或发送模型对话；模型测试会发送实际请求，可能消耗工作额度。账号备份含明文登录凭据，请妥善保管。')))
       const modelsPanel = () => {
+        if (state.modelStatePending) return h(Empty, { icon: 'models', title: '需要重新读取模型配置', text: '账号选择已变更，尚未读取到对应的模型配置。', action: h(Button, { disabled: !!busy, onClick: () => initialLoad() }, '重新读取') })
         const filtered = models.filter((model) => `${model.name} ${model.id} ${model.modelItemKey}`.toLowerCase().includes(search.toLowerCase()) && (modelFilter === 'all' || model.enabled))
+        const subscriptionModels = filtered.filter(requiresSubscription)
         const enabledModels = models.filter((model) => model.enabled)
+        const batchModels = enabledModels.filter((model) => model.id !== 'image-gen')
         const savedModels = new Map(state.models.map((model) => [model.id, model]))
         const hasAccount = state.accounts.some((account) => account.id === state.activeAccountId)
+        const activeAccount = state.accounts.find((account) => account.id === state.activeAccountId)
         return h(React.Fragment, null,
-          h('div', { className: 'dbd-section-head' }, h('div', null, h('h2', null, '工作模型'), h('p', { className: 'dbd-description' }, `已勾选 ${enabledModels.length} / ${models.length} 个 · 保存后更新 Harness 模型列表`)), h('div', { className: 'dbd-actions' }, h(Button, { icon: 'check', disabled: !!busy || dirty || !enabledModels.length || !hasAccount, busy: !!modelTestRun?.batch, title: dirty ? '请先保存模型配置再测试' : !hasAccount ? '请先登录并选择账号' : !enabledModels.length ? '请先启用并保存需要测试的模型' : '依次测试所有已启用模型，可能消耗工作额度', onClick: () => testModels(enabledModels, true) }, modelTestRun?.batch ? `测试中 ${modelTestRun.completed}/${modelTestRun.total}` : '测试启用模型'), h(Button, { icon: 'refresh', disabled: !!busy || !state.accounts.length, busy: busy === '/models/discover', onClick: discover }, '同步在线目录'),)),
-          h('div', { className: 'dbd-toolbar' }, h('div', { className: 'dbd-search' }, h(Icon, { name: 'search', size: 15 }), h('input', { type: 'search', 'aria-label': '搜索模型名称', placeholder: '搜索模型名称…', value: search, onChange: (e) => setSearch(e.target.value) })), h('label', { className: 'dbd-filter-switch-label' }, '仅显示已启用', h('button', { type: 'button', role: 'switch', className: 'dbd-filter-switch', 'aria-label': '仅显示已启用模型', 'aria-checked': modelFilter === 'enabled', onClick: () => setModelFilter(modelFilter === 'enabled' ? 'all' : 'enabled') }))),
-          h('p', { className: 'dbd-description' }, '豆包目录目前未返回真实上下文长度或最大输出限制；卡片中的上下文与输出数值是本插件的请求预算。'),
+          h('div', { className: 'dbd-section-head' }, h('div', null, h('h2', null, '工作模型'), h('p', { className: 'dbd-description' }, `已启用 ${enabledModels.length} / ${models.length} 个 · 保存后更新 Harness 模型列表`), profileKey(state) ? h('p', { className: 'dbd-model-profile', role: 'status' }, '按账号保存 · ', activeAccount?.label || '当前账号') : state.autoSwitch === true ? h('p', { className: 'dbd-model-profile' }, '账号池共用默认配置') : null), h('div', { className: 'dbd-actions' }, h(Button, { className: 'dbd-model-batch-action', icon: 'check', disabled: (!!busy && !modelTestRun?.batch) || dirty || !batchModels.length || !hasAccount || modelTestStopRequested, busy: !!modelTestRun?.batch, title: modelTestRun?.batch ? '当前请求完成后停止后续模型测试' : dirty ? '请先保存模型配置再测试' : !hasAccount ? '请先登录并选择账号' : !batchModels.length ? '没有可批量测试的文本模型，生图需单独试生成' : `依次发送 ${batchModels.length} 个实际文本请求，可能消耗工作额度`, onClick: () => { if (modelTestRun?.batch) { modelTestStopRequestedRef.current = true; setModelTestStopRequested(true); return } void testModels(batchModels, true, 'text') } }, modelTestRun?.batch ? modelTestStopRequested ? '当前项完成后停止' : `停止后续测试 ${modelTestRun.completed}/${modelTestRun.total}` : `测试 ${batchModels.length} 个文本模型`), h(Button, { icon: 'refresh', disabled: !!busy || !state.accounts.length, busy: busy === '/models/discover', onClick: discover }, '同步在线目录'),)),
+          h('p', { className: 'dbd-model-batch-note' }, modelTestRun?.batch ? '正在按列表顺序逐一发送文本请求。停止会等当前请求结束，不再发送下一项。' : '模型测试会发送真实工作请求，可能消耗额度。批量测试只测文本连通性，不包含生图；生图与图片输入均由你单独触发。'),
+          h('div', { className: 'dbd-toolbar' },
+            h('div', { className: 'dbd-search' }, h(Icon, { name: 'search', size: 15 }), h('input', { type: 'search', 'aria-label': '搜索模型名称', placeholder: '搜索模型名称…', value: search, onChange: (e) => setSearch(e.target.value) })),
+            h('div', { className: 'dbd-actions dbd-model-filters' },
+              models.some(model => model.reasoning || model.images) ? h('label', { className: 'dbd-filter-switch-label' }, '预设与专项测试', h('button', { type: 'button', role: 'switch', className: 'dbd-filter-switch', 'aria-label': '预设与专项测试', 'aria-checked': showModelExtras, onClick: () => setShowModelExtras(value => !value) })) : null,
+              h('label', { className: 'dbd-filter-switch-label' }, '仅显示已启用', h('button', { type: 'button', role: 'switch', className: 'dbd-filter-switch', 'aria-label': '仅显示已启用模型', 'aria-checked': modelFilter === 'enabled', onClick: () => setModelFilter(modelFilter === 'enabled' ? 'all' : 'enabled') })))),
+          h('p', { className: 'dbd-description' }, '上下文与输出数值为插件的请求预算，实际限制以豆包服务为准。工具调用需在 Harness 任务中验证。'),
+          subscriptionModels.length ? h('p', { className: 'dbd-model-subscription', id: 'dbd-model-subscription' },
+            subscriptionModels.map(model => model.name).join('、'), ' 为订阅专享模型。请确认账号已订阅后再启用，目录可见或有积分余额不代表已取得订阅资格。') : null,
           models.length ? filtered.length ? h('div', { className: 'dbd-model-list' }, filtered.map((model) => {
             const levels = model.reasoningLevels || []
             const savedModel = savedModels.get(model.id)
             const changed = JSON.stringify(model) !== JSON.stringify(savedModel)
             const testResult = Object.hasOwn(modelTestResults, model.id) ? modelTestResults[model.id] : undefined
             const contexts = [...new Set([81920, 102400, 128000, 256000, 512000, MAX_CONTEXT_WINDOW, Number(model.contextWindow)])].filter((value) => Number.isInteger(value) && value >= MIN_CONTEXT_WINDOW && value <= MAX_CONTEXT_WINDOW).sort((a, b) => a - b)
+            const defaultCapability = model.id === 'image-gen' ? 'image-generation' : 'text'
+            const testDisabled = !!busy || changed || !hasAccount
+            const testTitle = model.id === 'image-gen' ? '发送一次真实图片生成请求，可能消耗工作额度；只在你点击时执行' : changed ? '请先保存该模型配置再测试' : !hasAccount ? '请先登录并选择账号' : `发送一次文本请求测试「${model.name}」，可能消耗工作额度`
+            const showPresets = showModelExtras && model.reasoning && levels.length > 0
+            const showSpecialTests = showModelExtras && (model.images || model.reasoning) && !changed && hasAccount
             return h('article', { className: 'dbd-model', 'data-enabled': model.enabled, key: model.id },
               h('div', { className: 'dbd-model-heading' },
                 h('div', { className: 'dbd-model-name' },
-                  h('input', { type: 'checkbox', id: `dbd-model-check-${model.id}`, className: 'dbd-model-check', 'aria-label': `启用 ${model.name}`, checked: model.enabled, disabled: !!busy, onChange: (e) => editModel(model.id, 'enabled', e.target.checked) }),
+                  h('input', { type: 'checkbox', id: `dbd-model-check-${model.id}`, className: 'dbd-model-check', 'aria-label': `启用 ${model.name}`, 'aria-describedby': requiresSubscription(model) ? 'dbd-model-subscription' : undefined, checked: model.enabled, disabled: !!busy, onChange: (e) => editModel(model.id, 'enabled', e.target.checked) }),
                   h('label', { className: 'dbd-model-title', htmlFor: `dbd-model-check-${model.id}` }, h('strong', null, model.name)),
                   modelBadges(model).map((tag) => h('span', { className: 'dbd-badge dbd-model-badge', 'data-promo': tag.promo, key: tag.text }, tag.text))),
                 h('div', { className: 'dbd-model-controls' },
                   model.id === 'image-gen'
-                    ? h('span', { className: 'dbd-model-flag', 'data-checked': true, title: '此入口通过 Seedream 生成图片，暂未接入图片输入', 'aria-label': `生图输出 — ${model.name}` }, '生图输出')
-                    : h('label', { className: 'dbd-model-flag', 'data-checked': model.images, title: '仅在模型本身支持图片输入时开启；豆包目录未提供图片能力，请按模型实际能力配置' }, h('input', { type: 'checkbox', checked: model.images, disabled: !!busy || !model.enabled, 'aria-label': `图片输入 — ${model.name}`, onChange: (e) => editModel(model.id, 'images', e.target.checked) }), '图片输入'),
-                  h('label', { className: 'dbd-model-flag', 'data-checked': model.reasoning && model.thinking !== 'disabled', title: model.reasoning ? '勾选请求开启思考，取消请求关闭思考；实际效果由模型决定' : '当前目录未标记该模型支持思考' }, h('input', { type: 'checkbox', checked: model.reasoning && model.thinking !== 'disabled', disabled: !!busy || !model.enabled || !model.reasoning, 'aria-label': `开启思考 — ${model.name}`, onChange: (e) => editModel(model.id, 'thinking', e.target.checked ? 'enabled' : 'disabled') }), '开启思考'))),
+                    ? h('span', { className: 'dbd-model-flag', 'data-checked': true, title: '此入口通过 Seedream 生图，暂未接入图片输入', 'aria-label': `生图输出 — ${model.name}` }, '生图输出')
+                    : h('label', { className: 'dbd-model-flag', 'data-checked': model.images, title: '能力未知时默认关闭。仅在确认该模型支持图片输入后开启，再单独测试' }, h('input', { type: 'checkbox', checked: model.images, disabled: !!busy || !model.enabled, 'aria-label': `图片输入 — ${model.name}`, onChange: (e) => editModel(model.id, 'images', e.target.checked) }), '图片'),
+                  h('label', { className: 'dbd-model-flag', 'data-checked': model.reasoning && model.thinking !== 'disabled', title: model.reasoning ? '仅在模型目录明确支持时可开启；实际效果由豆包服务决定' : '当前目录未标记该模型支持思考' }, h('input', { type: 'checkbox', checked: model.reasoning && model.thinking !== 'disabled', disabled: !!busy || !model.reasoning, 'aria-label': `开启思考 — ${model.name}`, onChange: (e) => editModel(model.id, 'thinking', e.target.checked ? 'enabled' : 'disabled') }), '开启思考'))),
               h('div', { className: 'dbd-model-meta' },
                 h('span', null, `上下文预算 ${formatModelTokens(model.contextWindow)}`),
                 h('span', null, `默认输出 ${formatModelTokens(model.maxTokens)}`),
-                model.reasoning && levels.length ? h('label', { className: 'dbd-model-option' }, h('span', null, '默认推理强度'), h('select', { className: 'dbd-model-select', 'aria-label': `默认推理强度 — ${model.name}`, value: model.defaultReasoningEffort || '', disabled: !!busy || !model.enabled || model.thinking === 'disabled', onChange: (e) => editModel(model.id, 'defaultReasoningEffort', e.target.value || undefined) }, h('option', { value: '' }, `默认（${levels.at(-1).name}）`), levels.map((level) => h('option', { key: level.id, value: level.id }, level.name)))) : null),
-              requiresSubscription(model) ? h('p', { className: 'dbd-description', 'aria-label': `订阅要求 — ${model.name}` }, '仅订阅用户可用。请确认当前豆包账号具备有效订阅后再启用；目录可见或有积分余额不代表已取得订阅资格，实际权限由豆包校验。') : null,
+                model.reasoning && levels.length ? h('label', { className: 'dbd-model-option' }, h('span', null, '默认推理强度'), h('select', { className: 'dbd-model-select', 'aria-label': `默认推理强度 — ${model.name}`, value: model.defaultReasoningEffort || '', disabled: !!busy || model.thinking === 'disabled', onChange: (e) => editModel(model.id, 'defaultReasoningEffort', e.target.value || undefined) }, h('option', { value: '' }, `默认（${levels.at(-1).name}）`), levels.map((level) => h('option', { key: level.id, value: level.id }, level.name)))) : null),
               h('div', { className: 'dbd-model-tools' },
                 h('label', { className: 'dbd-model-option' }, h('span', null, '上下文长度'), h('select', { className: 'dbd-model-select', 'aria-label': `上下文长度 — ${model.name}`, value: model.contextWindow, disabled: !!busy, onChange: (e) => editModel(model.id, 'contextWindow', Number(e.target.value)) }, contexts.map((value) => h('option', { key: value, value }, value === 128000 ? `默认（${formatModelTokens(value)}）` : formatModelTokens(value))))),
-                h(Button, { className: 'dbd-model-test-button', 'aria-label': `测试模型 — ${model.name}`, 'aria-busy': testResult?.state === 'testing', disabled: !!busy || changed || !hasAccount, busy: testResult?.state === 'testing', title: changed ? '请先保存该模型配置再测试' : !hasAccount ? '请先登录并选择账号' : `测试「${model.name}」，可能消耗工作额度`, onClick: () => testModels([model]) }, testResult?.state === 'testing' ? '测试中…' : '测试模型')),
-              testResult ? h('p', { className: 'dbd-model-test-result', role: 'status', 'aria-label': `测试结果 — ${model.name}`, 'data-state': testResult.state }, testResult.state === 'waiting' ? '等待测试…' : testResult.state === 'testing' ? '正在测试…' : testResult.state === 'success' ? `测试通过${Number.isFinite(testResult.latencyMs) ? ` · ${testResult.latencyMs} ms` : ''}` : `测试失败：${testResult.error}`) : null)
+                h(Button, { className: 'dbd-model-test-button', 'aria-label': `测试模型 — ${model.name}`, 'aria-busy': testResult?.state === 'testing', disabled: testDisabled, busy: testResult?.state === 'testing', title: testTitle, onClick: () => void testModels([model], false, defaultCapability) }, testResult?.state === 'testing' ? '测试中…' : defaultCapability === 'image-generation' ? '试生成图片' : '测试模型')),
+              testResult ? h('div', { className: 'dbd-model-test-result', role: 'status', 'aria-label': `测试结果 — ${model.name}`, 'data-state': testResult.state },
+                h('span', null, testResult.state === 'waiting' ? '等待测试…' : testResult.state === 'testing' ? '正在测试…' : testResult.state === 'not-tested' ? '未测试（已停止后续测试）' : testResult.state === 'success' ? `${testResult.capability === 'text' ? '测试通过' : testResultLabel(testResult)}${Number.isFinite(testResult.latencyMs) ? ` · ${testResult.latencyMs} ms` : ''}` : `测试失败：${testResult.error}`),
+                testResult.state === 'error' ? h(Button, { className: 'dbd-model-retest', disabled: testDisabled, onClick: () => void testModels([model], false, testResult.capability || defaultCapability) }, '重测') : null,
+                testResult.images?.map((image, index) => h('a', { className: 'dbd-model-test-image', href: image.url, target: '_blank', rel: 'noreferrer', key: image.url, 'aria-label': `查看生成图片 ${index + 1}` }, h('img', { src: image.url, alt: `${model.name} 生图测试结果 ${index + 1}`, loading: 'lazy', referrerPolicy: 'no-referrer' })))) : null,
+              changed ? h('p', { className: 'dbd-model-config-note' }, '修改后请先保存，再测试该模型。') : null,
+              model.id === 'image-gen' ? h('p', { className: 'dbd-description dbd-model-capability-note' }, '此入口通过 Seedream 生图。每次点击会真实生成图片，可能消耗工作额度，不会随批量测试自动触发。') : null,
+              showPresets || showSpecialTests ? h('div', { className: 'dbd-model-extras' },
+                showPresets ? h('div', { className: 'dbd-model-presets', 'aria-label': `模型推理预设 — ${model.name}` },
+                  h('span', null, '推理预设'), ...[['daily', '日常'], ['low', '低消耗'], ['deep', '深度推理']].map(([preset, label]) =>
+                    h(Button, { key: preset, className: 'dbd-model-preset', disabled: !!busy, title: `${label}预设会开启思考并设置推理档位，图片输入保持不变`, onClick: () => applyModelPreset(model, preset) }, label))) : null,
+                showSpecialTests ? h('div', { className: 'dbd-model-special-tests' },
+                  model.images ? h(Button, { className: 'dbd-model-special-test', disabled: testDisabled, title: '发送真实图片与识别问题，上传本插件提供的红色样例图，可能消耗工作额度', onClick: () => void testModels([model], false, 'image-input') }, '测试图片输入') : null,
+                  model.reasoning ? h(Button, { className: 'dbd-model-special-test', disabled: testDisabled, title: '显式开启最高可用思考档位并发送真实工作请求，可能消耗工作额度', onClick: () => void testModels([model], false, 'reasoning') }, '测试思考') : null) : null) : null)
           })) : h(Empty, { icon: 'search', title: '没有符合条件的模型', text: '换个关键词，或清除筛选。', action: h(Button, { onClick: () => { setSearch(''); setModelFilter('all') } }, '清除筛选') }) : h(Empty, { icon: 'models', title: '同步你的工作模型目录', text: '登录豆包后读取工作模式的模型菜单。查看当前账号可见的模型，并勾选需要在 Harness 中使用的模型。', action: h(Button, { icon: 'refresh', variant: 'primary', disabled: !!busy || !state.accounts.length, onClick: discover }, '同步在线目录') }),
-          h('p', { className: 'dbd-footnote' }, '模型列表来自豆包「工作」菜单，目录可见不代表一定有调用权限。上下文与输出数值为配置值，实际限制以豆包服务为准。修改后请先保存再测试；测试会发送实际请求，可能消耗工作额度。'),
-          h('div', { className: 'dbd-savebar' }, h('span', { className: 'dbd-savebar-text', role: 'status', 'aria-label': '模型保存状态', 'aria-live': 'polite', 'aria-atomic': true, 'data-dirty': dirty, 'data-state': modelSaveStatus?.state || 'idle' }, modelSaveStatus ? h(Icon, { name: modelSaveStatus.state === 'success' ? 'check' : modelSaveStatus.state === 'saving' ? 'refresh' : 'info', size: 14, className: modelSaveStatus.state === 'saving' ? 'dbd-spinning' : '' }) : null, h('span', null, modelSaveStatus?.text || (dirty ? '● 有尚未保存的修改' : ''))), h('div', { className: 'dbd-actions' }, h(Button, { disabled: !!busy || !dirty, onClick: () => { modelDraftRevision.current = Number.isSafeInteger(state.modelRevision) && state.modelRevision >= 0 ? state.modelRevision : 0; modelDraftDirty.current = false; setModels(state.models.map((model) => ({ ...model }))); setModelSaveStatus(null); setFlash({ text: '未保存的模型修改已放弃。', error: false }) } }, '放弃修改'), h(Button, { variant: 'primary', icon: 'check', className: !dirty && ['success', 'warning'].includes(modelSaveStatus?.state) ? 'dbd-btn-saved' : '', disabled: !!busy || !dirty, busy: busy === '/models/save', 'aria-busy': busy === '/models/save', onClick: saveModels }, busy === '/models/save' ? '保存中…' : !dirty && ['success', 'warning'].includes(modelSaveStatus?.state) ? '已保存' : '保存模型配置'))))
+          h('p', { className: 'dbd-footnote' }, '模型列表来自豆包「工作」菜单，目录可见不代表一定有调用权限。文本测试只验证一次实际文本请求；图片输入测试会发送红色样例图并核对识别结果；思考测试会显式开启当前模型最高可用档位。生图需单独点击，且必须收到可用图片才算通过。实际测试可能消耗工作额度。'),
+          modelConflict ? h('div', { className: 'dbd-model-conflict', role: 'alert' }, h('strong', null, '配置已在其他页面或模型目录中更新'), h('p', null, '下面列出本地草稿与最新配置的差异。你可以保留自己的改动并合并到最新版本，再核对后保存。'), h('ul', null, modelConflict.differences.map((difference, index) => h('li', { key: index }, difference))), h(Button, { className: 'dbd-model-rebase', disabled: !!busy, onClick: rebaseModelDraft }, '把本地改动合并到最新配置')) : null,
+          h('div', { className: 'dbd-savebar' }, h('span', { className: 'dbd-savebar-text', role: 'status', 'aria-label': '模型保存状态', 'aria-live': 'polite', 'aria-atomic': true, 'data-dirty': dirty, 'data-state': modelSaveStatus?.state || 'idle' }, modelSaveStatus ? h(Icon, { name: modelSaveStatus.state === 'success' ? 'check' : modelSaveStatus.state === 'saving' ? 'refresh' : 'info', size: 14, className: modelSaveStatus.state === 'saving' ? 'dbd-spinning' : '' }) : null, h('span', null, modelSaveStatus?.text || (dirty ? '● 有尚未保存的修改' : ''))), h('div', { className: 'dbd-actions' }, h(Button, { disabled: !!busy || !dirty, onClick: () => { modelDraftRevision.current = Number.isSafeInteger(state.modelRevision) && state.modelRevision >= 0 ? state.modelRevision : 0; modelDraftDirty.current = false; setModels(state.models.map((model) => ({ ...model }))); setModelConflict(null); setModelSaveStatus(null); setFlash({ text: '未保存的模型修改已放弃。', error: false }) } }, '放弃修改'), h(Button, { variant: 'primary', icon: 'check', className: !dirty && ['success', 'warning'].includes(modelSaveStatus?.state) ? 'dbd-btn-saved' : '', disabled: !!busy || !dirty, busy: busy === '/models/save', 'aria-busy': busy === '/models/save', onClick: saveModels }, busy === '/models/save' ? '保存中…' : !dirty && ['success', 'warning'].includes(modelSaveStatus?.state) ? '已保存' : '保存模型配置'))))
       }
       const activitiesPanel = () => {
         const outcomeNames = { success: '已完成', error: '失败', partial: '部分完成', info: '已记录', already: '当日已签', unavailable: '无可领取活动' }
@@ -1604,13 +1935,80 @@ window.__ModuleLoader__.load({
         h('div', { className: 'dbd-section-head' }, h('div', null, h('h2', null, '状态与诊断'), h('p', { className: 'dbd-description' }, '查看本机配置和已记录状态，复制不含登录凭据的诊断信息。')), h(Button, { icon: 'copy', disabled: !!busy, busy: busy === 'diagnostics', onClick: copyDiagnostic }, '复制脱敏诊断')),
         h('div', { className: 'dbd-diagnostic-grid' }, h('div', { className: 'dbd-diagnostic-card' }, h('h3', null, '凭证来源'), h('strong', null, state.accounts.length ? '已保存豆包登录会话' : '尚未添加账号'), h('p', null, `${state.accounts.length} 个本机账号 · 常规状态查询不返回登录凭据`)), h('div', { className: 'dbd-diagnostic-card' }, h('h3', null, '模型路由'), h('strong', { className: 'dbd-mono' }, 'doubao'), h('p', null, `${state.models.filter((m) => m.enabled).length} 个已启用工作模型 · Harness 工具桥接`)), h('div', { className: 'dbd-diagnostic-card' }, h('h3', null, '本机配置目录'), h('strong', { className: 'dbd-mono', style: { fontSize: 11 } }, state.configDir || '由宿主环境决定'), h('p', null, '登录会话存于本机文件，请妥善保护。')), h('div', { className: 'dbd-diagnostic-card' }, h('h3', null, '插件版本'), h('strong', { className: 'dbd-mono' }, state.version), h('p', null, '第三方插件 · 通过豆包登录会话接入工作模式'))),
         h('div', { className: 'dbd-notice', style: { marginTop: 19 } }, h(Icon, { name: 'info', size: 16 }), h('div', null, h('strong', null, '遇到登录失效或验证提示？'), h('p', null, '在「账号」页重新登录，并在独立浏览器窗口中完成验证。模型目录和额度以豆包服务返回为准；服务更新后可能需要更新插件。'))), diagnostic ? h('pre', { tabIndex: 0, 'aria-label': '脱敏诊断信息' }, diagnostic) : null)
+      const firstUsePanel = () => {
+        const active = state.accounts.find((account) => account.id === state.activeAccountId)
+        if (!state.accounts.length) return h('section', { className: 'dbd-notice', role: 'region', 'aria-label': '首次连接引导', style: { marginTop: 15 } },
+          h(Icon, { name: 'info', size: 16 }), h('div', { style: { flex: 1, minWidth: 0 } },
+            h('strong', null, '连接豆包工作'),
+            h('p', { className: 'dbd-description' }, '先添加豆包账号，再核对客户端账号、同步模型并验证一次文本对话。'),
+            h('div', { className: 'dbd-actions', style: { marginTop: 10 } }, h(Button, { variant: 'primary', disabled: !!busy || isLoggingIn(login), onClick: startLogin }, isLoggingIn(login) ? '登录进行中…' : '添加豆包账号'))))
+        if (!active || state.modelStatePending) return null
+        const enabledText = state.models.find((model) => model.enabled && model.id !== 'image-gen' && !requiresSubscription(model)) || state.models.find((model) => model.enabled && model.id !== 'image-gen')
+        const activityTests = (state.activities || []).filter((entry) => entry.action === 'models.test' && entry.status === 'success' && entry.accountId === active?.id && entry.detail?.includes('文本对话') && entry.modelName === enabledText?.name)
+        const localTest = enabledText && modelTestResults[enabledText.id]
+        const testedText = !!enabledText && ((localTest?.state === 'success' && localTest.capability === 'text' && localTest.accountId === active?.id)
+          || activityTests.some((entry) => {
+            const latestCatalogChange = (state.activities || []).find((row) => ['models.save', 'models.discover'].includes(row.action))
+            return !latestCatalogChange || Date.parse(entry.time) >= Date.parse(latestCatalogChange.time)
+          }))
+        const checkedAt = active?.health?.checkedAt
+        const connectionChecked = active?.health?.state === 'available' && Number.isFinite(Date.parse(checkedAt))
+          && Date.now() - Date.parse(checkedAt) >= 0 && Date.now() - Date.parse(checkedAt) < ACCOUNT_CHECK_INTERVAL_MS
+        const runConnectionCheck = async () => {
+          if (syncDesktop) {
+            const switched = await run('/accounts/activate', switchRequest(active.id, true), `豆包桌面账号已同步至「${active.label}」，正在检查连接状态。`)
+            if (!mounted.current || !switched || !desktopConfirmed(switched) || stateRef.current?.activeAccountId !== active.id) return
+          }
+          await run('/accounts/check', { id: active.id }, '当前账号连接检查已完成，请查看账号状态。')
+        }
+        const checkModel = () => enabledText && !dirty ? void testModels([enabledText]) : setTab('models')
+        const currentStep = !connectionChecked ? 'connection' : !state.models.length ? 'catalog' : !enabledText ? 'enable' : !testedText ? 'test' : 'ready'
+        if (currentStep === 'ready') return null
+        const step = (done, title, detail) => h('li', { style: { margin: '4px 0', color: done ? 'var(--dbd-success)' : 'var(--dbd-ink)' } }, `${done ? '✓' : '○'} ${title}`, h('span', { style: { display: 'block', marginLeft: 20, color: 'var(--dbd-secondary)' } }, detail))
+        let action
+        if (currentStep === 'connection') action = h(Button, { disabled: !!busy || isLoggingIn(login), busy: busy === '/accounts/check' || busy === '/accounts/activate', onClick: runConnectionCheck }, syncDesktop ? '同步豆包并检查' : '检查账号连接')
+        else if (currentStep === 'catalog') action = h(Button, { icon: 'refresh', variant: 'primary', disabled: !!busy, busy: busy === '/models/discover', onClick: discover }, '同步在线模型目录')
+        else if (dirty) action = h(Button, { disabled: !!busy, onClick: () => setTab('models') }, '先核对模型草稿')
+        else if (currentStep === 'enable') action = h(Button, { onClick: () => setTab('models') }, '选择一个文本模型')
+        else action = h(Button, { icon: 'check', variant: 'primary', disabled: !!busy || !!modelTestRun || !enabledText, busy: !!modelTestRun, title: '测试会发送一条真实文本请求，可能消耗工作额度。', onClick: checkModel }, '验证首个文本模型')
+        return h('section', { className: 'dbd-notice', role: 'region', 'aria-label': '首次使用引导', style: { marginTop: 15, color: 'var(--dbd-ink)' } },
+          h(Icon, { name: 'info', size: 16 }), h('div', { style: { flex: 1, minWidth: 0 } },
+            h('strong', null, '准备第一次对话'),
+            h('ol', { style: { paddingLeft: 4, margin: '8px 0 10px', listStyle: 'none', fontSize: 12 } },
+              step(true, `豆包账号已保存 · ${active?.label || '当前账号'}`, '账号凭据保存在本机。'),
+              step(connectionChecked, '核对豆包桌面账号', connectionChecked ? `最近检查于 ${prettyTime(checkedAt)}。实际请求仍会重新核对。` : syncDesktop ? '同步后会在本次切换时核验账号身份。' : '请先在豆包桌面客户端选中相同账号。'),
+              step(state.models.length > 0, '同步工作模型', state.models.length ? `已加载 ${state.models.length} 个模型。` : '读取当前账号可见的工作模型。'),
+              step(testedText, '验证一个文本模型', testedText ? `${enabledText.name} 的文本对话已通过。` : enabledText ? `将使用「${enabledText.name}」发送真实文本请求，可能消耗工作额度。` : '请先在模型页启用并保存一个文本模型。')),
+            action,
+          ))
+      }
+      const historyTransferCards = () => {
+        if (!state) return null
+        const requests = Array.isArray(state.historyTransfers) ? state.historyTransfers.filter(request => request?.id && Date.parse(request.expiresAt) > Date.now()) : []
+        if (!requests.length) return null
+        return requests.map((request) => {
+          const from = state.accounts.find((account) => account.id === request.fromAccountId)?.label || '其他账号'
+          const to = state.accounts.find((account) => account.id === request.toAccountId)?.label || '当前账号'
+          return h('section', { className: 'dbd-notice dbd-notice-warning', role: request.approved ? 'status' : 'alert', key: request.id, 'aria-label': '跨账号会话历史确认' },
+            h(Icon, { name: 'info', size: 16 }), h('div', { style: { flex: 1, minWidth: 0 } },
+              h('strong', null, request.approved ? '已允许一次跨账号续聊' : '发送前请确认会话历史'),
+              h('p', null, request.approved
+                ? `已允许将当前 Harness 会话历史发送给「${to}」一次。回到原对话手动重试，授权在 ${prettyTime(request.expiresAt)} 过期。`
+                : `此 Harness 会话此前使用「${from}」，当前目标账号为「${to}」。继续会把本对话的历史消息和工具结果发送给目标账号。若不需要共享，请切回原账号，或在 Harness 新建对话。授权仅限这个会话和账号，5 分钟内有效，至 ${prettyTime(request.expiresAt)}。`),
+              h('p', { className: 'dbd-mono', style: { overflowWrap: 'anywhere' } }, '确认编号 ' + request.id),
+              !request.approved ? h('div', { className: 'dbd-actions', style: { marginTop: 9 } },
+                h(Button, { variant: 'primary', disabled: !!busy, busy: busy === '/conversations/transfer', onClick: () => run('/conversations/transfer', { id: request.id, allow: true }, '已允许一次发送会话历史，请回到原对话手动重试。') }, '仅允许一次'),
+                h(Button, { disabled: !!busy, onClick: () => run('/conversations/transfer', { id: request.id, allow: false }, '已拒绝本次跨账号历史传递。请切回原账号或新建对话。') }, '拒绝本次传递')) : null))
+        })
+      }
       return h('main', { className: 'dbd', 'data-dbd-theme': themeMode(state) },
         h('header', { className: 'dbd-top' }, h('div', { className: 'dbd-brand' }, h('div', { className: 'dbd-logo' }, h(BrandIcon, { size: 42 })), h('div', null, h('h1', null, '豆包驿站'), h('p', { className: 'dbd-subtitle' }, '豆包工作模型 · 账号与积分管理'))), h('div', { className: 'dbd-top-right' }, h('a', { className: 'dbd-link-button', href: 'https://github.com/Jensen0925/dsh-doubao-dock/stargazers', target: '_blank', rel: 'noreferrer' }, '点个 Star', h('span', { className: 'dbd-star', 'aria-hidden': true }, '★')), h('span', { className: 'dbd-version' }, `v${state?.version || '0.7.6'}`))),
         h('div', { className: 'dbd-tabs', role: 'tablist', 'aria-label': '豆包驿站设置' }, [['accounts', 'accounts', '账号'], ['models', 'models', '模型'], ['activities', 'activity', '活动记录'], ['diagnostics', 'diagnostics', '诊断']].map(([id, icon, label], index, list) => h('button', { type: 'button', role: 'tab', id: `dbd-tab-${id}`, 'aria-selected': tab === id, 'aria-controls': `dbd-panel-${id}`, tabIndex: tab === id ? 0 : -1, className: 'dbd-tab', key: id, onClick: () => setTab(id), onKeyDown: (event) => { if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? list.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + list.length) % list.length; setTab(list[next][0]); event.currentTarget.parentElement.querySelectorAll('[role="tab"]')[next]?.focus() } }, h(Icon, { name: icon, size: 15 }), label, state && (id === 'accounts' || id === 'models') ? h('span', { className: 'dbd-tab-count' }, id === 'accounts' ? state.accounts.length : state.models.filter((m) => m.enabled).length) : null))),
         state?.preview ? h('div', { className: 'dbd-notice dbd-notice-warning dbd-preview-notice' }, h(Icon, { name: 'info', size: 15 }), h('div', null, h('strong', null, '独立预览模式'), h('p', null, '此页面用于本地开发预览，不代表已在 Harness 中启用插件。'))) : null,
         state?.credentialRecovery?.accountCount ? h('div', { className: 'dbd-notice dbd-notice-warning', role: 'status' }, h(Icon, { name: 'info', size: 15 }), h('div', null, h('strong', null, `${state.credentialRecovery.accountCount} 个账号需要重新登录`), h('p', null, state.credentialRecovery.pendingBackup ? '部分登录凭据无法解密，原配置仍保留。请先检查配置目录的写入权限，完成备份后再重新登录。' : '部分登录凭据无法解密，原配置已隔离备份在配置目录中。请保留恢复备份，并在「账号」页重新登录受影响账号。'))) : null,
         flash ? h('div', { className: `dbd-flash ${flash.error ? 'dbd-flash-error' : ''}`, role: flash.error ? 'alert' : 'status' }, h(Icon, { name: flash.error ? 'info' : 'check', size: 15 }), h('span', null, flash.text), h('button', { className: 'dbd-icon-btn', type: 'button', 'aria-label': '关闭提示', onClick: () => setFlash(null) }, h(Icon, { name: 'close', size: 13 }))) : null,
-        loadError ? h(Empty, { icon: 'diagnostics', title: '暂时无法读取插件状态', text: loadError, action: h(Button, { icon: 'refresh', onClick: () => initialLoad() }, '重新连接') }) : !state ? h('div', { role: 'status', 'aria-label': '正在加载插件设置' }, h('div', { className: 'dbd-skeleton' }), h('div', { className: 'dbd-skeleton' })) : h('section', { role: 'tabpanel', id: `dbd-panel-${tab}`, 'aria-labelledby': `dbd-tab-${tab}` }, tab === 'accounts' ? accountPanel() : tab === 'models' ? modelsPanel() : tab === 'activities' ? activitiesPanel() : diagnosticsPanel()),
+        historyTransferCards(),
+        loadError ? h(Empty, { icon: 'diagnostics', title: '暂时无法读取插件状态', text: loadError, action: h(Button, { icon: 'refresh', onClick: () => initialLoad() }, '重新连接') }) : !state ? h('div', { role: 'status', 'aria-label': '正在加载插件设置' }, h('div', { className: 'dbd-skeleton' }), h('div', { className: 'dbd-skeleton' })) : tab === 'accounts' ? h(React.Fragment, null, firstUsePanel(), h('section', { role: 'tabpanel', id: `dbd-panel-${tab}`, 'aria-labelledby': `dbd-tab-${tab}` }, accountPanel())) : h('section', { role: 'tabpanel', id: `dbd-panel-${tab}`, 'aria-labelledby': `dbd-tab-${tab}` }, tab === 'models' ? modelsPanel() : tab === 'activities' ? activitiesPanel() : diagnosticsPanel()),
         modal?.type === 'account' ? h(AccountForm, { account: modal.account, onSave: saveAccount, onClose: closeModal, busy: !!busy }) : null)
     }
     const IMAGE_DOWNLOAD_CSS = `
@@ -1751,6 +2149,6 @@ window.__ModuleLoader__.load({
       }
       ctx.slots.inject('conversation.input.right', () => ctx.slots.register({ name: 'conversation.input.right', id: 'dsh-doubao-dock-credits', order: 6, inject: () => ({ openSettings }) }, ComposerAccountChip))
     }
-    return { name: 'dsh-doubao-dock-client', inject: ['slots'], apply, __test: { SettingsPage, AccountForm, ComposerAccountChip, GeneratedImageDownload, generatedImageSource, CSS, request, validateModels, parseQuery, modelBadges, modelCreditCost, isLoggingIn, prettyTime, readAccountBackup, downloadAccountBackup, accountImportFeedback, ACCOUNT_BACKUP_MAX_BYTES, ROUTE } }
+    return { name: 'dsh-doubao-dock-client', inject: ['slots'], apply, __test: { SettingsPage, AccountForm, ComposerAccountChip, CheckinSummary, AccountCheckinStatus, GeneratedImageDownload, generatedImageSource, CSS, request, validateModels, parseQuery, modelBadges, modelCreditCost, isLoggingIn, prettyTime, prettyBeijingTime, readAccountBackup, downloadAccountBackup, accountImportFeedback, ACCOUNT_BACKUP_MAX_BYTES, ROUTE } }
   },
 })

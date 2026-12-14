@@ -123,6 +123,8 @@ export interface DockState {
   /** Only explicitly selected accounts participate; new accounts stay out. */
   accountPoolIds: string[]
   models: ModelConfig[]
+  /** Optional account-specific model settings, keyed only by stable local account ID. */
+  modelProfiles?: Record<string, ModelConfig[]>
   /** Compare-and-set version of catalog and user model preferences. */
   modelRevision: number
   /** Stable, hashed owner keys survive removing/re-adding a local account. */

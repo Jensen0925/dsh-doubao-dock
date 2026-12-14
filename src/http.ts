@@ -55,4 +55,4 @@ export function handleHttp(service:DockService, req:IncomingMessage, res:ServerR
     finally{req.removeListener('aborted',aborted);res.removeListener?.('close',disconnected)}
   })()
 }
-export const ROUTES=['/state','/diagnostics','/login/start','/login/status','/login/cancel','/login/confirm','/accounts/verify','/accounts/import','/accounts/export','/accounts/import-file','/quota','/quota/refresh','/quotas/refresh','/checkin','/checkin/all','/checkin/settings','/accounts/save','/accounts/activate','/accounts/auto-switch','/accounts/remove','/accounts/check','/models/save','/models/discover','/models/test','/activities/clear'] as const
+export const ROUTES=['/state','/diagnostics','/login/start','/login/status','/login/cancel','/login/confirm','/conversations/transfer','/accounts/verify','/accounts/import','/accounts/export','/accounts/import-file','/quota','/quota/refresh','/quotas/refresh','/checkin','/checkin/status','/checkin/all','/checkin/settings','/accounts/save','/accounts/activate','/accounts/auto-switch','/accounts/remove','/accounts/check','/models/save','/models/discover','/models/test','/activities/clear'] as const

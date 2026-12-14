@@ -23,6 +23,15 @@ interface GenerationSlot { waiting: GenerationWaiter[] }
 class AccountGenerationQueue {
   private readonly slots = new Map<string, GenerationSlot>()
   private readonly idleListeners = new Map<string, Set<() => void>>()
+  private switchingDesktop = false
+
+  /** One desktop signer is shared even across different local account IDs. */
+  beginDesktopSwitch(): () => void {
+    if (this.switchingDesktop || this.slots.size)
+      throw new DoubaoError('有生成或切换正在进行，请等它结束后再切换账号。', 'DESKTOP_SWITCH_BUSY', 409, undefined, true)
+    this.switchingDesktop = true
+    return () => { this.switchingDesktop = false }
+  }
 
   onIdle(accountId: string, listener: () => void): void {
     if (!this.slots.has(accountId)) { listener(); return }
@@ -33,6 +42,7 @@ class AccountGenerationQueue {
 
   acquire(accountId: string, signal?: AbortSignal): (() => void) | Promise<() => void> {
     signal?.throwIfAborted()
+    if (this.switchingDesktop) throw new DoubaoError('正在同步豆包账号，请在切换完成后再发送。', 'DESKTOP_SWITCH_BUSY', 409, undefined, true)
     const scheduler = getAccountScheduler(accountId)
     try { scheduler.assertAvailable() }
     catch (error) { throw generationError(error) }
@@ -104,6 +114,8 @@ class AccountGenerationQueue {
 
 // Shared by Harness generations and settings model tests.
 const accountGenerations = new AccountGenerationQueue()
+
+export function beginDesktopSwitch(): () => void { return accountGenerations.beginDesktopSwitch() }
 
 export function acquireAccountGeneration(accountId: string, signal?: AbortSignal): (() => void) | Promise<() => void> {
   return accountGenerations.acquire(accountId, signal)

@@ -23,6 +23,7 @@ try{
  })
  browser=await chromium.launch({...(process.env.CHROME_PATH?{executablePath:process.env.CHROME_PATH}:{channel:'chrome'}),headless:true})
  const context=await browser.newContext({viewport:{width:1280,height:1080},permissions:['clipboard-read','clipboard-write']})
+ await context.route('**/*',route=>new URL(route.request().url()).origin===url?route.continue():route.abort())
  page=await context.newPage();page.setDefaultTimeout(8000);const errors=[],confirmations=[],checkinRequests=[],localLoginRequests=[],transferPosts={exports:0,imports:0}
  let accountCheckRequests=0
  let dismissNextConfirmation=false
@@ -116,6 +117,127 @@ try{
   assert.ok(pendingStateReads>=2,'background account checks must refresh their result without another user action')
   checks.push('account rows distinguish read-only check-in states, preserve confirmed claims after query failures and refresh background checks automatically')
  }finally{await checkinStatusPage.close()}
+ const safetyPage=await context.newPage()
+ safetyPage.setDefaultTimeout(6000)
+ safetyPage.on('pageerror',error=>errors.push(error.message))
+ try{
+  const state=structuredClone(initialQuotaState)
+  const [first,second]=state.accounts
+  const oldTime=new Date(Date.now()-2000).toISOString(),checkedAt=new Date().toISOString()
+  const date=new Date(Date.now()+8*60*60*1000).toISOString().slice(0,10)
+  const expiresAt=new Date(Date.now()+300000).toISOString()
+  const requests=[]
+  Object.assign(state,{preview:false,desktopAccountSwitchSupported:true,accountSwitchSupported:false,activeAccountId:second.id,
+   historyTransfers:['f7cb3001-a418-47c6-9750-31d8600553e2','7d04850a-0cc5-4576-b999-f21f7f1b4ca0'].map(id=>({id,fromAccountId:first.id,toAccountId:second.id,approved:false,expiresAt})),
+   checkinPlans:{[first.id]:{state:'review'},[second.id]:{state:'blocked'}}})
+  first.checkin={date,checkedAt:oldTime,status:'error',message:'提交结果待核对，请勿重复提交。',code:'CHECKIN_UNCONFIRMED'}
+  second.checkin={date,checkedAt:oldTime,status:'error',message:'请先在豆包官方页面完成验证。',code:'RISK_CHALLENGE'}
+  for(const account of state.accounts)account.checkinCheck={date,checkedAt:oldTime,status:'error',message:'上次查询失败。'}
+  await safetyPage.route('**/plugins/dsh-doubao-dock/**',async route=>{
+   const request=route.request(),path=new URL(request.url()).pathname.slice('/plugins/dsh-doubao-dock'.length)
+   if(path==='/state')return route.fulfill({json:state})
+   if(path==='/quota')return route.fulfill({json:{ok:true,accountId:second.id,quota:second.quota}})
+   const body=request.postDataJSON()
+   requests.push({path,body})
+   if(path==='/conversations/transfer'){
+    const target=state.historyTransfers.find(row=>row.id===body.id)
+    if(body.allow)target.approved=true
+    else state.historyTransfers=state.historyTransfers.filter(row=>row.id!==body.id)
+    return route.fulfill({json:{ok:true}})
+   }
+   if(path==='/checkin/status'&&body.id===first.id){
+    first.checkinCheck={date,checkedAt,status:'pending'}
+    state.checkinPlans[first.id]={state:'retry'}
+    return route.fulfill({json:{...state,confirmedPending:true,checkinCheck:first.checkinCheck}})
+   }
+   if(path==='/checkin'&&body.id===first.id){
+    first.checkin={date,checkedAt,status:'success',reward:12}
+    state.checkinPlans[first.id]={state:'done'}
+    return route.fulfill({json:{...state,checkin:first.checkin}})
+   }
+   assert.fail('Unexpected safety fixture route '+path)
+  })
+  await safetyPage.goto(url)
+  const cards=safetyPage.getByLabel('跨账号会话历史确认',{exact:true})
+  await cards.nth(1).waitFor()
+  const [approve,reject]=state.historyTransfers.map(row=>row.id)
+  const retry=safetyPage.getByRole('button',{name:'单独重试签到 — '+first.label})
+  const inspect=safetyPage.getByRole('button',{name:'检查豆包签到状态 — '+first.label})
+  const fits=async()=>assert.ok(await safetyPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&Array.from(document.querySelectorAll('.dbd-checkin-retry,.dbd-notice button')).every(el=>el.getBoundingClientRect().left>=0&&el.getBoundingClientRect().right<=innerWidth)))
+  await inspect.waitFor()
+  assert.equal(await retry.count(),0)
+  await safetyPage.locator('#root').evaluate(el=>{el.style.cssText='width:360px;max-width:none;padding:0'})
+  await fits()
+  await safetyPage.locator('#root').screenshot({path:join(artifacts,'doubao-review-narrow.png')})
+  await safetyPage.locator('#root').evaluate(el=>el.removeAttribute('style'))
+  await safetyPage.setViewportSize({width:390,height:844})
+  await safetyPage.getByRole('button',{name:'切换主题 ◐',exact:true}).click()
+  await cards.filter({hasText:reject}).getByRole('button',{name:'拒绝本次传递'}).click()
+  await cards.filter({hasText:reject}).waitFor({state:'detached'})
+  await cards.filter({hasText:approve}).getByRole('button',{name:'仅允许一次'}).click()
+  await cards.filter({hasText:'手动重试'}).waitFor()
+  await inspect.click()
+  await retry.waitFor()
+  await fits()
+  assert.equal(await safetyPage.getByRole('button',{name:/单独重试签到/}).count(),1)
+  assert.deepEqual(requests,[{path:'/conversations/transfer',body:{id:reject,allow:false}},{path:'/conversations/transfer',body:{id:approve,allow:true}},{path:'/checkin/status',body:{id:first.id}}])
+  await safetyPage.locator('.dbd-account-list').getByText('已核对今日未签到，可以手动重试。').waitFor()
+  await safetyPage.screenshot({path:join(artifacts,'doubao-retry-dark-mobile.png'),fullPage:true})
+  await retry.click()
+  await safetyPage.locator('.dbd-checkin-summary').filter({hasText:'新增领取 1 个 · +12 积分'}).waitFor()
+  assert.equal(await retry.count(),0)
+  assert.deepEqual(requests.slice(3),[{path:'/checkin',body:{id:first.id}}])
+  checks.push('numbered history requests stay independent and check-in review only exposes a manual retry after a read-only check at 360px and dark 390px')
+ }finally{await safetyPage.close()}
+ const switchPage=await context.newPage()
+ switchPage.setDefaultTimeout(8000)
+ switchPage.on('pageerror',error=>errors.push(error.message))
+ try{
+  const [first,second]=structuredClone(initialQuotaState.accounts),activations=[]
+  first.quota.available=120
+  second.quota.available=360
+  const state={...initialQuotaState,preview:false,desktopAccountSwitchSupported:true,accountSwitchSupported:false,autoSwitch:false,activeAccountId:first.id,accounts:[first,second]}
+  // Keep every plugin request on this page offline, including the desktop switch itself.
+  await switchPage.route('**/plugins/dsh-doubao-dock/**',async route=>{
+   const request=route.request(),path=new URL(request.url()).pathname.slice('/plugins/dsh-doubao-dock'.length)
+   if(path==='/state'&&request.method()==='GET')return route.fulfill({json:state})
+   if(path==='/quota'&&request.method()==='GET'){
+    const account=state.accounts.find(row=>row.id===state.activeAccountId)
+    return route.fulfill({json:{ok:true,accountId:account.id,quota:account.quota}})
+   }
+   if(path==='/accounts/activate'&&request.method()==='POST'){
+    const body=request.postDataJSON()
+    activations.push(body)
+    state.activeAccountId=body.id
+    return route.fulfill({json:{ok:true,desktopSynced:true}})
+   }
+   assert.fail(`Unexpected request in offline desktop switching UI: ${request.method()} ${path}`)
+  })
+  await switchPage.setViewportSize({width:390,height:844})
+  await switchPage.goto(url)
+  const settings=switchPage.locator('.dbd-account-list'),chip=switchPage.locator('.dbd-chip-trigger')
+  const credits=switchPage.getByRole('dialog',{name:'豆包账号与积分'})
+  const fits=async surface=>{
+   assert.ok(await surface.evaluate(el=>el.scrollWidth<=el.clientWidth&&el.getBoundingClientRect().left>=0&&el.getBoundingClientRect().right<=innerWidth))
+   assert.ok(await switchPage.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+  }
+  await chip.filter({hasText:'积分 120'}).waitFor()
+  assert.equal(await switchPage.getByRole('switch',{name:'账号自动切换'}).count(),0)
+  await settings.getByRole('button',{name:'一起切换至 '+second.label}).click()
+  await chip.filter({hasText:'积分 360'}).waitFor()
+  await switchPage.getByRole('status').filter({hasText:'已同步至「'+second.label+'」'}).waitFor()
+  await fits(settings)
+  await chip.click()
+  await credits.getByRole('button',{name:'同步到豆包 — '+second.label}).click()
+  await credits.getByRole('status').filter({hasText:'已同步至「'+second.label+'」'}).waitFor()
+  await credits.getByRole('button',{name:'同步并切换 — '+first.label}).click()
+  await credits.getByRole('status').filter({hasText:'已同步至「'+first.label+'」'}).waitFor()
+  await settings.getByRole('button',{name:'同步到豆包 — '+first.label}).waitFor()
+  await chip.filter({hasText:'积分 120'}).waitFor()
+  await fits(credits)
+  assert.deepEqual(activations,[second,second,first].map(({id})=>({id,syncDesktop:true})))
+  checks.push('offline desktop switching updates settings and composer together, supports resyncing the current account and fits mobile width')
+ }finally{await switchPage.close()}
  const verificationPage=await context.newPage()
  verificationPage.setDefaultTimeout(8000)
  verificationPage.on('pageerror',error=>errors.push(error.message))
@@ -233,12 +355,12 @@ try{
    await docsPage.setViewportSize({width:1280,height:1080})
    await docsPage.getByRole('button',{name:'切换主题 ◐',exact:true}).click()
    await docsPage.getByRole('tab',{name:/^模型/}).click()
-   await docsPage.getByRole('button',{name:'测试启用模型',exact:true}).waitFor()
+   await docsPage.getByRole('button',{name:'测试 2 个文本模型',exact:true}).waitFor()
    await docsPage.getByRole('switch',{name:'仅显示已启用模型',exact:true}).click()
    assert.equal(await docsPage.locator('.dbd-model').count(),2)
-   await docsPage.getByRole('button',{name:'测试启用模型',exact:true}).click()
+   await docsPage.getByRole('button',{name:'测试 2 个文本模型',exact:true}).click()
    await docsPage.getByRole('status').filter({hasText:'启用模型测试完成'}).waitFor()
-   await docsPage.waitForFunction(()=>document.querySelectorAll('.dbd-model-test-result[data-state="success"]').length===2&&Array.from(document.querySelectorAll('button')).some(button=>button.textContent.trim()==='测试启用模型'&&!button.disabled))
+   await docsPage.waitForFunction(()=>document.querySelectorAll('.dbd-model-test-result[data-state="success"]').length===2&&Array.from(document.querySelectorAll('button')).some(button=>button.textContent.trim()==='测试 2 个文本模型'&&!button.disabled))
    // Fit the document in the viewport so sticky controls cannot cover full-page captures.
    const height=await docsPage.locator('body').evaluate(el=>el.scrollHeight)
    await docsPage.setViewportSize({width:1280,height})
@@ -279,9 +401,9 @@ try{
  assert.equal((await page.request.get(url+'/plugins/dsh-doubao-dock/state').then(response=>response.json())).autoSwitch,true)
  await page.getByRole('status').filter({hasText:'已开启自动切换。'}).waitFor()
  await page.getByRole('tab',{name:/^模型/}).click()
- assert.equal(await switchDraftContext.inputValue(),'81920','saving account routing must preserve the model draft')
- assert.equal(await page.getByRole('button',{name:'保存模型配置',exact:true}).isEnabled(),true)
- await page.getByRole('button',{name:'放弃修改',exact:true}).click()
+ assert.equal(await switchDraftContext.inputValue(),'128000','the account pool must use its own default settings')
+ assert.equal(await page.getByRole('button',{name:'保存模型配置',exact:true}).isEnabled(),false)
+ assert.equal(await page.locator('.dbd-model-profile').textContent(),'账号池共用默认配置')
  await page.unroute(autoSwitchRoute)
  await page.reload();await page.getByRole('heading',{name:'账号池',exact:true}).waitFor()
  assert.equal(await autoSwitch.getAttribute('aria-checked'),'true','the enabled preference must survive a page reload')
@@ -545,7 +667,7 @@ try{
  checks.push('prototype Switch filters enabled models, exposes its state and supports keyboard toggling')
  assert.equal(await page.getByRole('combobox',{name:'测试模型',exact:true}).count(),0,'model testing must not use a global model selector')
  assert.equal(await page.getByRole('button',{name:/^测试模型 — /}).count(),4,'each model must have its own test button')
- const testEnabled=page.getByRole('button',{name:'测试启用模型',exact:true})
+ const testEnabled=page.getByRole('button',{name:'测试 2 个文本模型',exact:true})
  assert.equal(await testEnabled.isEnabled(),true)
  for(const text of ['新上线 0.80x','限时优惠 0.01x','小额免费'])assert.equal(await page.locator('.dbd-model-badge[data-promo=true]').getByText(text,{exact:true}).count(),1)
  assert.equal(await page.locator('.dbd-model-badge[data-promo=false]').getByText('0.65x',{exact:true}).count(),1)
@@ -555,15 +677,40 @@ try{
  assert.equal(await page.locator('.dbd-model input[type=number]').count(),0)
  assert.equal(await page.locator('.dbd-model').getByRole('button',{name:'移除模型',exact:true}).count(),0)
  assert.equal(await page.getByText('工作模型配置已与本机同步',{exact:true}).count(),0)
- const compactRows=await page.locator('.dbd-model').evaluateAll(rows=>rows.map(row=>{
-  const meta=row.querySelector('.dbd-model-meta').getBoundingClientRect()
-  const tools=row.querySelector('.dbd-model-tools')
-  const test=tools.querySelector('button')?.getBoundingClientRect()
-  return{hasTest:!!test,testBelowMeta:!!test&&test.top>=meta.bottom,controls:row.querySelectorAll('.dbd-model-controls input[type=checkbox]').length}
- }))
- assert.ok(compactRows.every(row=>row.hasTest&&row.testBelowMeta&&row.controls===2),'each compact model row keeps capability controls above its context selector and test action')
+ assert.equal(await page.locator('.dbd-model-heading .dbd-model-controls input[type=checkbox]:visible').count(),8)
+ const reasoningModel=page.locator('.dbd-model').filter({has:page.getByRole('checkbox',{name:'启用 豆包 2.1 Pro',exact:true})})
+ const extrasSwitch=page.getByRole('switch',{name:'预设与专项测试',exact:true})
+ assert.equal(await extrasSwitch.getAttribute('aria-checked'),'false')
+ assert.equal(await reasoningModel.locator('.dbd-model-controls').textContent(),'图片开启思考')
+ assert.equal(await reasoningModel.locator('.dbd-model-name').textContent(),'豆包 2.1 Pro0.65x')
+ assert.equal(await reasoningModel.locator('.dbd-model-test-button').textContent(),'测试模型')
+ assert.equal(await reasoningModel.locator('.dbd-model-extras').count(),0)
+ await extrasSwitch.click()
+ assert.equal(await reasoningModel.getByRole('button',{name:'测试思考',exact:true}).isVisible(),true)
+ assert.equal(await reasoningModel.getByRole('button',{name:'深度推理',exact:true}).isVisible(),true)
+ await extrasSwitch.press('Space')
+ assert.equal(await reasoningModel.locator('.dbd-model-extras').count(),0)
+ const desktopSize=page.viewportSize()
+ for(const width of [desktopSize.width,650]){
+  await page.setViewportSize({...desktopSize,width})
+  const aligned=await page.locator('.dbd-model').evaluateAll(rows=>rows.every(row=>{
+   const heading=row.querySelector('.dbd-model-heading').getBoundingClientRect()
+   const controls=row.querySelector('.dbd-model-controls').getBoundingClientRect()
+   const name=row.querySelector('.dbd-model-name').getBoundingClientRect()
+   const meta=row.querySelector('.dbd-model-meta').getBoundingClientRect()
+   const tools=row.querySelector('.dbd-model-tools')
+   const context=tools.querySelector('select').getBoundingClientRect()
+   const test=tools.querySelector('.dbd-model-test-button')?.getBoundingClientRect()
+   return row.children.length===3&&controls.top<name.bottom&&controls.bottom>name.top&&Math.abs(controls.right-heading.right)<1&&
+    Math.abs(meta.top-heading.bottom-6)<1&&Math.abs(meta.left-tools.getBoundingClientRect().left)<1&&
+    meta.height>0&&Math.abs(tools.getBoundingClientRect().top-meta.bottom-8)<1&&test?.width>0&&test.left>context.right&&
+    test.top<context.bottom&&test.bottom>context.top&&Math.abs(test.right-tools.getBoundingClientRect().right)<1
+  }))
+  assert.ok(aligned,`primary model test must line up to the right of context length below the budgets at ${width}px`)
+ }
+ await page.setViewportSize(desktopSize)
  await page.screenshot({path:join(artifacts,'doubao-models-compact-desktop.png'),fullPage:true})
- checks.push('compact model rows show only capability controls, token limits, reasoning, context selection and the lower-right test action')
+ checks.push('model rows show three compact rows, right-align the test with context length and expose optional presets and focused tests from the toolbar')
  const effort=page.getByRole('combobox',{name:'默认推理强度 — 豆包 2.1 Pro',exact:true})
  const contextLength=page.getByRole('combobox',{name:'上下文长度 — 豆包 2.1 Pro',exact:true})
  const thinking=page.getByRole('checkbox',{name:'开启思考 — 豆包 2.1 Pro',exact:true})
@@ -734,6 +881,14 @@ try{
  assert.deepEqual((await testRequest).postDataJSON(),{id:savedTarget.id,accountId:savedModels.activeAccountId,accountSessionVersion:savedModels.accountVersions[savedModels.activeAccountId],expectedRevision})
  await page.getByRole('status',{name:'测试结果 — 豆包 2.1 Lite',exact:true}).filter({hasText:'测试通过'}).waitFor()
  assert.equal(confirmations.length,singleConfirmationsBefore,'single-model tests must begin without a confirmation dialog')
+ assert.ok(await page.locator('.dbd-model').evaluate(row=>{
+  const status=row.querySelector('.dbd-model-test-result')
+  const tools=row.querySelector('.dbd-model-tools')
+  const checkbox=row.querySelector('.dbd-model-check')
+  return status===tools.nextElementSibling&&status===row.lastElementChild&&
+   Math.abs(status.getBoundingClientRect().top-tools.getBoundingClientRect().bottom)<1&&
+   Math.abs(status.getBoundingClientRect().left-checkbox.getBoundingClientRect().left)<1
+ }),'test feedback belongs directly below the context row and aligns with the enable checkbox')
  checks.push('each saved model test starts directly without a dialog and targets its own id')
 
  const enabledModels=savedModels.models.filter(model=>model.enabled),testedIds=[]
@@ -842,14 +997,11 @@ checks.push('model checkboxes support label clicks and keyboard selection; draft
  await effort.selectOption('3');await contextLength.selectOption('102400');await modelCheckbox.uncheck()
  await loginStatusRequest;releaseLoginStatus()
  await page.waitForFunction(()=>document.querySelector('#dbd-tab-accounts .dbd-tab-count')?.textContent==='3')
- assert.equal(await modelCheckbox.isChecked(),false,'login completion must preserve the enabled-model draft')
- assert.equal(await effort.inputValue(),'3','login completion must preserve the reasoning-effort draft')
- assert.equal(await contextLength.inputValue(),'102400','login completion must preserve the context-window draft')
- assert.equal(await page.getByRole('button',{name:'保存模型配置',exact:true}).isEnabled(),true,'preserved login-time drafts must remain unsaved and saveable')
- await page.getByRole('button',{name:'放弃修改',exact:true}).click()
- assert.equal(await modelCheckbox.isChecked(),true)
- assert.equal(await effort.inputValue(),savedThinkingModel.defaultReasoningEffort)
- assert.equal(await contextLength.inputValue(),String(savedThinkingModel.contextWindow))
+ await page.locator('.dbd-model-profile').filter({hasText:'新登录的演示账号'}).waitFor()
+ assert.equal(await modelCheckbox.isChecked(),true,'new accounts must inherit the clean default configuration')
+ assert.equal(await effort.inputValue(),'')
+ assert.equal(await contextLength.inputValue(),'128000')
+ assert.equal(await page.getByRole('button',{name:'保存模型配置',exact:true}).isEnabled(),false)
  await page.unroute(loginStatusRoute)
  await page.getByRole('tab',{name:/^账号/}).click()
  await page.locator('.dbd-account').filter({hasText:'新登录的演示账号'}).waitFor({timeout:10000})
@@ -869,7 +1021,7 @@ checks.push('model checkboxes support label clicks and keyboard selection; draft
  await page.waitForFunction(()=>document.querySelector('[role="switch"][aria-label="账号自动切换"]')?.getAttribute('aria-checked')==='false')
  checks.push('newly signed-in accounts remain outside the selected routing pool until explicitly checked')
  checks.push('browser sign-in polling commits account without real browser/network side effects')
- checks.push('login completion refreshes accounts while preserving enabled, reasoning and context drafts until explicitly discarded')
+ checks.push('login completion loads the newly selected account’s defaults and isolates the prior profile draft')
  await page.getByRole('button',{name:'添加账号',exact:true}).click()
  await page.getByRole('button',{name:'取消登录',exact:true}).click()
  await page.getByRole('button',{name:'取消登录',exact:true}).waitFor({state:'hidden'})
@@ -920,8 +1072,8 @@ checks.push('model checkboxes support label clicks and keyboard selection; draft
  await page.waitForFunction(()=>document.querySelectorAll('.dbd-credit-table tbody tr').length===3&&Array.from(document.querySelectorAll('.dbd-credit-value')).every(el=>el.textContent.includes('3,280')))
  assert.equal(await credits.locator('tbody tr').count(),3)
  assert.equal(await credits.getByText('30.22 积分即将到期',{exact:true}).count(),3)
- await credits.getByTitle('切换到日常开发',{exact:true}).click()
- await credits.locator('tbody tr').filter({hasText:'日常开发'}).getByText('当前选用',{exact:true}).waitFor()
+ await credits.getByRole('button',{name:'切换账号 — 日常开发',exact:true}).click()
+ await credits.locator('tbody tr').filter({hasText:'日常开发'}).getByText('插件当前账号',{exact:true}).waitFor()
  const state=await page.request.get(url+'/plugins/dsh-doubao-dock/state').then(response=>response.json())
  assert.equal(state.accounts.find(account=>account.id===state.activeAccountId)?.label,'日常开发')
  await page.screenshot({path:join(artifacts,'doubao-composer-demo.png')})
@@ -979,8 +1131,8 @@ checks.push('model checkboxes support label clicks and keyboard selection; draft
  await chip.scrollIntoViewIfNeeded();await chip.click();await credits.waitFor()
  assert.equal(await credits.getByRole('button',{name:/签到/}).count(),0,'composer must not expose single-account or batch check-in')
  assert.equal(await credits.getByText(/今日未签到|今日已签到|签到成功/).count(),0,'composer must not show per-account check-in history')
- await credits.getByTitle('切换到备用空间',{exact:true}).click()
- await credits.locator('tbody tr').filter({hasText:'备用空间'}).getByText('当前选用',{exact:true}).waitFor()
+ await credits.getByRole('button',{name:'切换账号 — 备用空间',exact:true}).click()
+ await credits.locator('tbody tr').filter({hasText:'备用空间'}).getByText('插件当前账号',{exact:true}).waitFor()
  await credits.locator('tbody tr').filter({hasText:'备用空间'}).locator('.dbd-credit-value').filter({hasText:'3,300'}).waitFor()
  await credits.getByRole('button',{name:'刷新所有账号积分',exact:true}).click()
  await page.waitForFunction(()=>Array.from(document.querySelectorAll('.dbd-credit-value')).filter(el=>el.textContent.includes('3,300')).length===3)
@@ -1043,7 +1195,10 @@ checks.push('model checkboxes support label clicks and keyboard selection; draft
  const currentModels=await page.request.get(url+'/plugins/dsh-doubao-dock/state').then(response=>response.json())
  assert.equal(await page.getByRole('button',{name:/^测试模型 — /}).count(),currentModels.models.length)
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth),false,'per-model and batch test controls must fit mobile width')
+ assert.ok(await page.locator('.dbd-model').evaluateAll(rows=>rows.every(row=>row.scrollWidth<=row.clientWidth)),'model controls must fit inside each mobile row')
+ await page.setViewportSize({width:390,height:await page.locator('body').evaluate(el=>el.scrollHeight)})
  await page.screenshot({path:join(artifacts,'doubao-model-test-mobile.png'),fullPage:true})
+ await page.setViewportSize({width:390,height:844})
  checks.push('per-model test buttons and the enabled-model batch action fit the mobile layout')
  await page.getByRole('tab',{name:/^账号/}).click()
  const overflow=await page.evaluate(()=>document.documentElement.scrollWidth>window.innerWidth)

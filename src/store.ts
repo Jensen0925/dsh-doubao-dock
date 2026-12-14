@@ -43,6 +43,13 @@ export interface CredentialRecoverySummary {
   backupFiles:string[]
   pendingBackup:boolean
 }
+function readModelProfiles(value:unknown,ids:Set<string>,recovery:RecoveryAccount[]):DockState['modelProfiles']{
+  const entries=Object.entries(object(value))
+  if(!entries.length)return undefined
+  const owners=new Set([...ids,...recovery.map(account=>account.id)])
+  if(entries.some(([id])=>!owners.has(id)))throw new InputError('账号模型配置无效')
+  return Object.fromEntries(entries.map(([id,models])=>[id,validateModels(models)]))
+}
 function empty():DockState{return{version:2,accounts:[],activeAccountId:null,autoSwitch:false,accountPoolIds:[],models:[],modelRevision:0,requestBarriers:{},requestIntents:{},activities:[],health:{},quota:{},autoCheckin:false,checkins:{},checkinChecks:{}}}
 export function requestBarrierKey(account:Pick<Account,'id'|'identity'>):string{return createHash('sha256').update(JSON.stringify(account.identity?.userId?['user',account.identity.userId]:['account',account.id])).digest('hex')}
 export class RequestIntentPendingError extends Error {
@@ -82,6 +89,10 @@ export class DockStore {
           }else{accounts.push({...metadata,session:validateSession(a.session)});migrated=true}
         }
         this.data={...empty(),accounts,models:validateModels(raw.models),activeAccountId:accounts.some(a=>a.id===raw.activeAccountId)?raw.activeAccountId as string:accounts[0]?.id??null}
+        if(raw.modelProfiles!==undefined){
+          const profiles=readModelProfiles(raw.modelProfiles,ids,this.recoveryAccounts)
+          if(profiles)this.data.modelProfiles=profiles
+        }
         if(raw.modelRevision!==undefined){if(!Number.isSafeInteger(raw.modelRevision)||Number(raw.modelRevision)<0)throw Error();this.data.modelRevision=Number(raw.modelRevision)}
         if(raw.requestBarriers!==undefined)this.data.requestBarriers=readRequestBarriers(raw.requestBarriers)
         if(raw.requestIntents!==undefined)this.data.requestIntents=readRequestIntents(raw.requestIntents)
@@ -134,6 +145,11 @@ export class DockStore {
   snapshot(...keys:(keyof DockState)[]):Partial<DockState>{
     return structuredClone(keys.length?Object.fromEntries(keys.map(key=>[key,this.data[key]])):this.data)
   }
+  /** Copy just the requested catalog, even when many accounts have saved preferences. */
+  modelsFor(profileId:string|null):DockState['models']{
+    const profiles=this.data.modelProfiles
+    return structuredClone(profileId&&profiles&&Object.hasOwn(profiles,profileId)?profiles[profileId]:this.data.models)
+  }
   mutate<T>(update:(draft:DockState)=>T):T{
     // Background activity, quota updates and renames cannot create/rotate a
     // missing recovery key. Only a verified login/import authorizes that step.
@@ -166,7 +182,18 @@ export class DockStore {
     })
     const edited=!isDeepStrictEqual(committed.models,this.data.models)
     if(edited)committed.models=validateModels(committed.models)
-    if(edited&&!isDeepStrictEqual(committed.models,this.data.models)){
+    const recovery=this.recoveryAccounts.filter(account=>!recoveredAccountIds.includes(account.id))
+    if(committed.modelProfiles!==undefined){
+      const profiles=readModelProfiles(committed.modelProfiles,ids,recovery)
+      if(profiles)committed.modelProfiles=profiles
+      else delete committed.modelProfiles
+    }
+    const modelProfilesChanged=!isDeepStrictEqual(committed.modelProfiles,this.data.modelProfiles)
+    // A view belongs to one account even when two profiles happen to match.
+    // Advancing on every selection change protects clients that predate the
+    // explicit expectedAccountId binding on /models/save.
+    const activeViewChanged=committed.activeAccountId!==this.data.activeAccountId||committed.autoSwitch!==this.data.autoSwitch
+    if((edited&&!isDeepStrictEqual(committed.models,this.data.models))||modelProfilesChanged||activeViewChanged){
       if(this.data.modelRevision>=Number.MAX_SAFE_INTEGER)throw new InputError('模型配置版本已达到上限，请备份配置并联系维护者')
       committed.modelRevision=this.data.modelRevision+1
     }else committed.modelRevision=this.data.modelRevision
@@ -174,7 +201,6 @@ export class DockStore {
     // Check before creating a backup so an over-capacity source stays pending.
     committed.requestBarriers=readRequestBarriers(committed.requestBarriers)
     committed.requestIntents=readRequestIntents(committed.requestIntents)
-    const recovery=this.recoveryAccounts.filter(account=>!recoveredAccountIds.includes(account.id))
     if(recovery.length>MAX_RECOVERY_ACCOUNTS)throw new InputError('待恢复账号超过本机保存上限，请先恢复已有账号')
     this.preserveRecoverySource()
     if(logicalStateBytes(committed,recovery)>STATE_MAX_LOGICAL_BYTES)throw new InputError('本机账号配置超过 4 MB 上限，请减少账号或请求身份参数后重试')
