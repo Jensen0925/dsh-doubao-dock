@@ -28,13 +28,13 @@
 
 | 浏览器登录，轻松接入 | 多个账号，集中管理 |
 | :---: | :---: |
-| [![把豆包工作带进 Harness，三步开始对话](docs/assets/market-overview.png)](docs/assets/market-overview.png) | [![账号状态、积分与签到集中查看，按需开启账号池](docs/assets/market-accounts.png)](docs/assets/market-accounts.png) |
+| [![把豆包工作带进 Harness，三步开始对话](docs/assets/market-overview.png)](docs/assets/market-overview.png) | [![演示环境中的账号池、积分与签到状态](docs/assets/market-accounts.png)](docs/assets/market-accounts.png) |
 | **按需选模型，一页完成测试** | **聊天时，随手查看积分** |
 | [![在线模型目录、思考配置与可用性测试](docs/assets/market-models.png)](docs/assets/market-models.png) | [![输入框旁查看积分、刷新余额和切换账号](docs/assets/market-credits.png)](docs/assets/market-credits.png) |
 | **演示环境：账号池与成员选择** | **新增功能：一键签到与结果汇总** |
 | [![打开设置自动检查账号，演示环境选择账号池成员](docs/assets/account-pool-demo.png)](docs/assets/account-pool-demo.png) | [![两账号完成演示签到，展示领取汇总、今日已签和更新后的积分](docs/assets/checkin-demo.png)](docs/assets/checkin-demo.png) |
 
-截图使用独立开发预览的演示数据，输入框为示意图。账号池使用隔离的模拟传输。实际安装使用单一官方客户端签名，支持手动联动切换。点击截图可查看大图。实际模型、倍率、余额与可用性以豆包服务返回为准，积分为查询快照。
+截图来自 0.4.x 版本的独立开发预览，使用演示数据，输入框为示意图。图中的自动切换仅供演示。正式连接使用单一官方客户端签名，支持手动联动切换。点击截图可查看大图。实际模型、倍率、余额与可用性以豆包服务返回为准，积分为查询快照。
 
 签到截图展示每账号领取 **20 演示积分** 后的结果，未调用真实签到服务；不代表实际活动奖励额度。
 
@@ -86,7 +86,7 @@ https://github.com/Jensen0925/dsh-doubao-dock.git
 
 Git 安装会在本机编译。若宿主提示需要允许构建脚本，在对应 profile 中允许后重试。
 
-**离线安装**：从 [GitHub Releases](https://github.com/Jensen0925/dsh-doubao-dock/releases) 下载 `dsh-doubao-dock-0.7.6.tgz`，核对同次发布的 `SHA256SUMS`，再通过宿主支持的本地安装入口安装。
+**离线安装**：从 [GitHub Releases](https://github.com/Jensen0925/dsh-doubao-dock/releases) 下载 `dsh-doubao-dock-0.8.0.tgz`，核对同次发布的 `SHA256SUMS`，再通过宿主支持的本地安装入口安装。
 
 **自定义索引**：支持格式 1 自定义插件索引的 Harness 版本，可在「插件 → 发现」添加本项目维护的索引源：
 
