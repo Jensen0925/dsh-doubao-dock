@@ -103,6 +103,35 @@ test.each(['memory', 'file'] as const)('%s tracks the most recently accepted acc
   }
 })
 
+test.each(['memory', 'file'] as const)('%s updates the history owner on an identical cursor and preserves it through cache cleanup and removal', kind => {
+  const directory = scratch()
+  const store = kind === 'file' ? new FileConversationStore(directory) : new MemoryConversationStore()
+  const reload = () => kind === 'file' ? new FileConversationStore(directory) : store
+  const other = { ...account, id: 'account-two', identity: { userId: 'user-two' } }
+  const otherCursor = { conversationId: 'second-thread' }
+  store.set('shared', account, value)
+  store.set('unrelated', account, { conversationId: 'unrelated-first' })
+  store.set('shared', other, { ...otherCursor, context })
+  store.set('unrelated', other, { conversationId: 'unrelated-second' })
+  assert.equal(store.getActiveAccountId('shared'), other.id)
+  store.set('shared', account, structuredClone(value))
+  assert.equal(store.getActiveAccountId('shared'), account.id)
+  store.clearContextCache(other.id)
+  assert.deepEqual(store.get('shared', other), otherCursor)
+  assert.deepEqual(store.get('shared', account), value)
+  assert.equal(store.getActiveAccountId('shared'), account.id)
+  const restored = reload()
+  assert.equal(restored.getActiveAccountId('shared'), account.id)
+  assert.equal(restored.getActiveAccountId('unrelated'), other.id)
+  restored.forgetAccount(account.id)
+  const removed = reload()
+  assert.equal(removed.get('shared', account), undefined)
+  assert.equal(removed.getActiveAccountId('shared'), account.id)
+  assert.equal(removed.getActiveAccountId('unrelated'), other.id)
+  removed.set('shared', other, otherCursor)
+  assert.equal(reload().getActiveAccountId('shared'), other.id)
+})
+
 test.each(['memory', 'file'] as const)('%s retains only the latest source when removing an account and its cursors', kind => {
   const directory = scratch()
   const store = kind === 'file' ? new FileConversationStore(directory) : new MemoryConversationStore()

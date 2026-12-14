@@ -144,30 +144,16 @@ function bindingChange(entryKey: string, binding?: Binding, active = false): Bin
   return { key: entryKey, binding, bytes, cacheBytes: binding.conversation.context ? bytes - serializedBytes([withoutContext(binding)]) : 0, ...(active ? { active: true } : {}) }
 }
 
-/** Among live cursors for one session, the final row is the most recently used. */
-function reorderActiveBindings(bindings: Map<string, Binding>, changes: readonly BindingChange[]): Map<string, Binding> {
-  let ordered = [...bindings.values()]
-  const sessions = new Map<string, string>()
-  for (const change of changes) {
-    if (!change.active || !change.binding) continue
-    sessions.set(change.binding.sessionId, change.key)
-  }
-  for (const [sessionId, activeKey] of sessions) {
-    const group = ordered.filter(binding => binding.sessionId === sessionId)
-    const active = group.find(binding => key(binding) === activeKey)
-    if (!active) continue
-    const first = ordered.findIndex(binding => binding.sessionId === sessionId)
-    const rest = ordered.filter(binding => binding.sessionId !== sessionId)
-    group.splice(group.indexOf(active), 1)
-    group.push(active)
-    rest.splice(Math.min(first, rest.length), 0, ...group)
-    ordered = rest
-  }
-  return new Map(ordered.map(binding => [key(binding), binding]))
+// The last row for a session identifies its latest owner after reload. Move
+// only accepted cursors to the end. Cache-only changes keep their position.
+function applyBinding(bindings: Map<string, Binding>, change: BindingChange): void {
+  if (!change.binding || change.active) bindings.delete(change.key)
+  if (change.binding) bindings.set(change.key, change.binding)
 }
 
 export class MemoryConversationStore implements ConversationStore {
   protected bindings = new Map<string, Binding>()
+  protected readonly activeKeys = new Map<string, string>()
   protected readonly bindingBytes = new Map<string, number>()
   protected readonly contextBytes = new Map<string, number>()
   protected readonly cacheRecency = new Map<string, true>()
@@ -183,11 +169,8 @@ export class MemoryConversationStore implements ConversationStore {
   }
 
   getActiveAccountId(sessionId: string): string | undefined {
-    return this.historyOwners.get(sessionId) ?? this.lastBinding(sessionId)?.accountId
-  }
-
-  private lastBinding(sessionId: string): Binding | undefined {
-    return [...this.bindings.values()].reverse().find(binding => binding.sessionId === sessionId)
+    const activeKey = this.activeKeys.get(sessionId)
+    return this.historyOwners.get(sessionId) ?? (activeKey ? this.bindings.get(activeKey)?.accountId : undefined)
   }
 
   reserve(sessionId: string, account: Account): () => void {
@@ -266,7 +249,7 @@ export class MemoryConversationStore implements ConversationStore {
     const entryKey = key(identity), binding = { ...identity, conversation: conversation(value) }
     const previous = this.bindings.get(entryKey)
     if (previous && previous.conversation.messageIndex === binding.conversation.messageIndex && isDeepStrictEqual(previous.conversation, binding.conversation)
-      && this.cacheBytes <= MAX_CONTEXT_CACHE_BYTES && !this.historyOwners.has(sessionId) && this.lastBinding(sessionId) === previous) {
+      && this.cacheBytes <= MAX_CONTEXT_CACHE_BYTES && !this.historyOwners.has(sessionId) && this.activeKeys.get(sessionId) === entryKey) {
       if (previous.conversation.context) { this.cacheRecency.delete(entryKey); this.cacheRecency.set(entryKey, true) }
       return
     }
@@ -295,12 +278,10 @@ export class MemoryConversationStore implements ConversationStore {
   private removeCursors(keys: string[]): void {
     // Resolve owners before deleting anything. An older cursor must never
     // become the source of Harness history just because a newer one was erased.
-    const latest = new Map<string, string>()
-    for (const [entryKey, binding] of this.bindings) latest.set(binding.sessionId, entryKey)
     const owners = new Map(this.historyOwners)
     for (const entryKey of keys) {
       const { sessionId, accountId } = this.bindings.get(entryKey)!
-      if (!owners.has(sessionId) && latest.get(sessionId) === entryKey) owners.set(sessionId, accountId)
+      if (!owners.has(sessionId) && this.activeKeys.get(sessionId) === entryKey) owners.set(sessionId, accountId)
     }
     this.admit(keys.map(entryKey => bindingChange(entryKey)), owners)
   }
@@ -309,13 +290,19 @@ export class MemoryConversationStore implements ConversationStore {
     for (const change of changes) {
       this.cacheRecency.delete(change.key)
       if (change.binding) {
-        this.bindings.set(change.key, change.binding)
+        if (change.active) this.activeKeys.set(change.binding.sessionId, change.key)
         this.bindingBytes.set(change.key, change.bytes)
         if (change.cacheBytes) { this.contextBytes.set(change.key, change.cacheBytes); this.cacheRecency.set(change.key, true) }
         else this.contextBytes.delete(change.key)
-      } else { this.bindings.delete(change.key); this.bindingBytes.delete(change.key); this.contextBytes.delete(change.key) }
+      } else {
+        // removeCursors has retained the source, so no older cursor takes over.
+        const previous = this.bindings.get(change.key)
+        if (previous && this.activeKeys.get(previous.sessionId) === change.key) this.activeKeys.delete(previous.sessionId)
+        this.bindingBytes.delete(change.key)
+        this.contextBytes.delete(change.key)
+      }
+      applyBinding(this.bindings, change)
     }
-    this.bindings = reorderActiveBindings(this.bindings, changes)
     this.historyOwners = owners
     this.bytes = bytes
     this.cacheBytes = cacheBytes
@@ -342,6 +329,7 @@ export class FileConversationStore extends MemoryConversationStore {
         const entryKey = key(binding)
         if (restored.has(entryKey)) throw new Error(READ_FAILURE)
         restored.set(entryKey, binding)
+        if (!this.historyOwners.has(binding.sessionId)) this.activeKeys.set(binding.sessionId, entryKey)
         const change = bindingChange(entryKey, binding)
         this.bindingBytes.set(entryKey, change.bytes)
         if (change.cacheBytes) { this.contextBytes.set(entryKey, change.cacheBytes); this.cacheRecency.set(entryKey, true); this.cacheBytes += change.cacheBytes }
@@ -353,12 +341,8 @@ export class FileConversationStore extends MemoryConversationStore {
 
   protected override commit(changes: readonly BindingChange[], bytes: number, cacheBytes: number, owners: HistoryOwners): void {
     const draft = new Map(this.bindings)
-    for (const change of changes) {
-      if (change.binding) draft.set(change.key, change.binding)
-      else draft.delete(change.key)
-    }
-    const ordered = reorderActiveBindings(draft, changes)
-    try { this.persist([...ordered.values()], owners) }
+    for (const change of changes) applyBinding(draft, change)
+    try { this.persist([...draft.values()], owners) }
     catch (error) {
       // A directory flush can fail after rename. Keep memory aligned with the
       // visible replacement while reporting that durability remains uncertain.
