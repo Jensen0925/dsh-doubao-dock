@@ -28,13 +28,13 @@ Sign in through your browser and use your own Doubao Work account directly in Ha
 
 | Browser sign-in, quick setup | Multiple accounts, one panel |
 | :---: | :---: |
-| [![Bring Doubao Work to Harness and start in three steps](docs/assets/market-overview.png)](docs/assets/market-overview.png) | [![Account status, credits, check-in, and opt-in account pooling](docs/assets/market-accounts.png)](docs/assets/market-accounts.png) |
+| [![Bring Doubao Work to Harness and start in three steps](docs/assets/market-overview.png)](docs/assets/market-overview.png) | [![Account pool, credits, and check-in status in the demo](docs/assets/market-accounts.png)](docs/assets/market-accounts.png) |
 | **Choose models and test them in one place** | **Check credits while you chat** |
 | [![Model catalog, reasoning settings, and availability tests](docs/assets/market-models.png)](docs/assets/market-models.png) | [![Check balances, refresh credits, and switch accounts beside the input](docs/assets/market-credits.png)](docs/assets/market-credits.png) |
 | **Demo: account pool and member selection** | **New: check-in results at a glance** |
 | [![Accounts checked when settings open, with demo pool members selected](docs/assets/account-pool-demo.png)](docs/assets/account-pool-demo.png) | [![Two demo accounts checked in, showing the result summary, completion badges, and updated credits](docs/assets/checkin-demo.png)](docs/assets/checkin-demo.png) |
 
-The development preview uses demo data, a mock message input, and isolated simulated transports for the account pool. Installed deployments use one official desktop signer and support explicit manual switching with Doubao, without background switching. Click a screenshot for the full view. Doubao determines model availability, multipliers, and balances. Credits are query snapshots.
+These screenshots show the 0.4.x development preview with demo data and a mock message input. The automatic switching shown here is a demo feature. Installed deployments use one official desktop signer and support manual switching with Doubao. Click a screenshot for the full view. Doubao determines model availability, multipliers, and balances. Credits are query snapshots.
 
 The check-in screenshot shows **20 demo credits** claimed per account without contacting the real check-in service. It does not represent the reward amount of an actual activity.
 
@@ -86,7 +86,7 @@ https://github.com/Jensen0925/dsh-doubao-dock.git
 
 Git installations compile locally. If the host asks you to allow build scripts, allow them in the relevant profile and retry.
 
-**Offline package:** Download `dsh-doubao-dock-0.7.6.tgz` from [GitHub Releases](https://github.com/Jensen0925/dsh-doubao-dock/releases), verify it against `SHA256SUMS` from the same release, and install it through the host's local package installation entry.
+**Offline package:** Download `dsh-doubao-dock-0.8.0.tgz` from [GitHub Releases](https://github.com/Jensen0925/dsh-doubao-dock/releases), verify it against `SHA256SUMS` from the same release, and install it through the host's local package installation entry.
 
 **Custom index:** Harness versions supporting format 1 custom plugin indexes can add this project's index under **插件 → 发现 (Plugins → Discover)**:
 
