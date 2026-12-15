@@ -410,6 +410,68 @@ test('enabled false installs no effects, routes or services and does not write c
   } finally { f.dispose() }
 })
 
+test('generation timeouts persist via the owner settings route without changing model drafts', async () => {
+  const f = fixture()
+  try {
+    const store = new DockStore(f.home)
+    store.saveSession({ cookie: 'sessionid=private-timeout-test', userAgent: 'Private Browser', capturedAt: '2026-12-14' }, { userId: 'offline' }, '测试', 'manual')
+    f.activate()
+    const state = async () => JSON.parse((await f.rawRequest('/state', {}, 'GET')).body)
+    const before = await state()
+    assert.deepEqual(before.workTimeouts, { firstResponseSeconds: 180, idleSeconds: 180, totalMinutes: 30 })
+    assert.equal((await f.rawRequest('/work-timeouts', {}, 'GET')).status, 405)
+    const limits = { firstResponseSeconds: 3600, idleSeconds: 1, totalMinutes: 60 }
+    const saved = await f.request('/work-timeouts', limits)
+    assert.deepEqual(saved, { ...before, workTimeouts: limits })
+    assert.doesNotMatch(JSON.stringify(saved), /private-timeout-test|Private Browser/)
+    assert.deepEqual(new DockStore(f.home).snapshot().workTimeouts, limits)
+    for (const invalid of [
+      {}, { ...limits, firstResponseSeconds: 3601 }, { ...limits, idleSeconds: 0 },
+      { ...limits, totalMinutes: 59 }, { ...limits, totalMinutes: 241 },
+      { ...limits, firstResponseSeconds: 1, idleSeconds: 61, totalMinutes: 1 },
+      { ...limits, idleSeconds: '2' }, { ...limits, totalMinutes: 60.1 }, { ...limits, extra: 'private-input' },
+    ]) {
+      const response = await f.rawRequest('/work-timeouts', invalid)
+      assert.equal(response.status, 400)
+      assert.equal(JSON.parse(response.body).code, 'INVALID_INPUT')
+      assert.doesNotMatch(response.body, /private-input|private-timeout-test/)
+    }
+    assert.deepEqual((await state()).workTimeouts, limits)
+    assert.deepEqual(new DockStore(f.home).snapshot().workTimeouts, limits)
+  } finally { f.dispose() }
+})
+
+test('timeout drafts merge atomically across windows and reject overlapping or incompatible changes', async () => {
+  const f = fixture()
+  try {
+    f.activate()
+    const readState = async () => JSON.parse((await f.rawRequest('/state', {}, 'GET')).body)
+    const { workTimeouts: expected, modelRevision } = await readState()
+    const save = (changes: Record<string, number>) => f.request('/work-timeouts', { expected, changes })
+    await save({ firstResponseSeconds: 270 })
+    const merged = await save({ idleSeconds: 210 })
+    const limits = { firstResponseSeconds: 270, idleSeconds: 210, totalMinutes: 30 }
+    assert.deepEqual(merged.workTimeouts, limits)
+    assert.equal(merged.modelRevision, modelRevision)
+    assert.deepEqual((await save({ idleSeconds: 210 })).workTimeouts, limits)
+
+    for (const changes of [{ firstResponseSeconds: 300, totalMinutes: 45 }, { totalMinutes: 3 }]) {
+      const response = await f.rawRequest('/work-timeouts', { expected, changes })
+      assert.equal(response.status, 409)
+      assert.equal(JSON.parse(response.body).code, 'WORK_TIMEOUT_CONFLICT')
+    }
+    for (const invalid of [
+      { expected, changes: {} }, { expected, changes: [] }, { expected, changes: { extra: 1 } },
+      { expected, changes: { idleSeconds: '5' } }, { expected, changes: { totalMinutes: 2 } },
+      { expected, changes: { totalMinutes: 60 }, extra: 1 }, { expected: {}, changes: { idleSeconds: 5 } },
+    ]) {
+      assert.equal((await f.rawRequest('/work-timeouts', invalid)).status, 400)
+    }
+    assert.deepEqual((await readState()).workTimeouts, limits)
+    assert.deepEqual(new DockStore(f.home).snapshot().workTimeouts, limits)
+  } finally { f.dispose() }
+})
+
 test('every HTTP path is exact, unique and scoped to the plugin prefix', () => {
   const f = fixture()
   try {
@@ -466,7 +528,7 @@ test('host access is checked per request and admitted requests still reach the H
   } finally { f.dispose() }
 })
 
-test.for(['0.2.2-rc.5', '0.2.3-alpha.2', '0.3.0-rc.1'] as const)('settings reads and writes return JSON over HTTP with DSH %s admission', async version => {
+test.for(['0.2.2-rc.5', '0.2.3-alpha.2', '0.3.0-rc.1', '0.3.0-rc.2'] as const)('settings reads and writes return JSON over HTTP with DSH %s admission', async version => {
   const f = fixture()
   // Since 0.2.3-alpha.2 the web server passes the Peer it has already admitted.
   const peer: HostPeer | undefined = version === '0.2.2-rc.5' ? undefined : { principal: { kind: 'owner' }, signal: new AbortController().signal }

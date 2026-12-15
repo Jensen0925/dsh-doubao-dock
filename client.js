@@ -11,6 +11,12 @@ window.__ModuleLoader__.load({
     const ACCOUNT_CHECK_INTERVAL_MS = 24 * 60 * 60 * 1000
     const MIN_CONTEXT_WINDOW = 81920
     const MAX_CONTEXT_WINDOW = 1000000
+    const WORK_TIMEOUT_FIELDS = [
+      { key: 'firstResponseSeconds', label: '首段等待（秒）', max: 3600, initial: 180 },
+      { key: 'idleSeconds', label: '空闲超时（秒）', max: 3600, initial: 180 },
+      { key: 'totalMinutes', label: '单次总时限（分钟）', max: 240, initial: 30 },
+    ]
+    const DEFAULT_WORK_TIMEOUTS = Object.fromEntries(WORK_TIMEOUT_FIELDS.map(({ key, initial }) => [key, initial]))
     const CSS = `
 .dbd{container:dbd-settings / inline-size;min-width:0;color:var(--dbd-ink);font:14px/1.55 -apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC",sans-serif;width:100%;max-width:none;padding:32px 0 26px;box-sizing:border-box;margin:0 auto}
 /* Shared tokens include the credit portal, which is mounted directly under body.
@@ -678,6 +684,7 @@ window.__ModuleLoader__.load({
     function validateState(data) {
       // Check the collections consumed by render before publishing any part of the snapshot.
       validateAccounts(data.accounts)
+      if (data.workTimeouts !== undefined && workTimeoutError(data.workTimeouts)) throw new Error('插件返回的生成超时设置无效，请刷新后重试。')
       if (!validRows(data.models) ||
           data.models.some((model) => typeof model.id !== 'string' || typeof model.name !== 'string' || (model.reasoningLevels != null && !validRows(model.reasoningLevels))) ||
           [data.accountPoolIds, data.accountCheckingIds].some((ids) => ids != null && !Array.isArray(ids))) {
@@ -1027,6 +1034,22 @@ window.__ModuleLoader__.load({
       }
       return null
     }
+    function workTimeoutError(values) {
+      for (const { key, label, max } of WORK_TIMEOUT_FIELDS) {
+        if (!Number.isInteger(values?.[key]) || values[key] < 1 || values[key] > max) return `${label}须为 1–${max} 的整数。`
+      }
+      if (values.totalMinutes * 60 < Math.max(values.firstResponseSeconds, values.idleSeconds)) return '单次总时限不能短于首段等待或空闲超时。'
+      return null
+    }
+    function updateTimeoutDraft(previous, saved, edits = {}) {
+      const draft = { ...previous }
+      for (const [key, value] of Object.entries(edits)) {
+        // Remember the first edit's baseline even across background refreshes.
+        draft[key] = { value, base: previous[key]?.base ?? saved[key] }
+      }
+      for (const key of Object.keys(draft)) if (Number(draft[key].value) === saved[key]) delete draft[key]
+      return draft
+    }
     async function request(path, body, signal) {
       const method = body === undefined ? 'GET' : 'POST'
       let response
@@ -1116,6 +1139,7 @@ window.__ModuleLoader__.load({
       const stateRef = useRef(state)
       stateRef.current = state
       const [models, setModels] = useState([])
+      const [timeoutDraft, setTimeoutDraft] = useState({})
       const [modelSaveStatus, setModelSaveStatus] = useState(null)
       const [modelConflict, setModelConflict] = useState(null)
       const [modelTestResults, setModelTestResults] = useState({})
@@ -1196,6 +1220,8 @@ window.__ModuleLoader__.load({
           latestQuota.current = { sequence, accountId: data.activeAccountId, quota: nextQuota, error }
           setQuota(nextQuota); setQuotaError(error); setQuotaLoading(false)
         }
+        // Keep only unsaved fields so a refresh can pick up other changes.
+        if (data.workTimeouts) setTimeoutDraft(previous => updateTimeoutDraft(previous, data.workTimeouts))
         setState(data)
         setFlash(previous => previous?.syncedId && previous.syncedId !== data.activeAccountId ? null : previous)
         // A directory refresh can replace the configuration behind an existing ID.
@@ -1339,7 +1365,7 @@ window.__ModuleLoader__.load({
           quotaRevision.current += 1
           setQuotaLoading(false)
         }
-        const reportSuccess = (result) => { if (success) { const feedback = typeof success === 'function' ? success(result) : success; setFlash(typeof feedback === 'string' ? { text: feedback, error: false } : feedback) } }
+        const reportSuccess = (result) => { if (success) { const feedback = typeof success === 'function' ? success(result) : success; setFlash(typeof feedback === 'string' ? { text: feedback, error: false, path } : feedback) } }
         let confirmed = null
         try {
           const result = await request(path, data, signal)
@@ -1365,8 +1391,12 @@ window.__ModuleLoader__.load({
           if (path.startsWith('/accounts/') || path.startsWith('/quota') || path.startsWith('/checkin')) accountsChanged()
           // Confirmed transitions need no state read; polling loads the saved account.
           if ((['/login/start', '/accounts/verify', '/login/confirm'].includes(path) && isLoggingIn(result.login)) || (path === '/login/cancel' && result.login?.state === 'cancelled')) { reportSuccess(result); return result }
-          const next = (path === '/quotas/refresh' || path.startsWith('/checkin') || path === '/accounts/auto-switch' || path === '/conversations/transfer') && Array.isArray(result.accounts) ? result : await readState(signal)
+          const next = (path === '/quotas/refresh' || path.startsWith('/checkin') || path === '/accounts/auto-switch' || path === '/conversations/transfer' || path === '/work-timeouts') && Array.isArray(result.accounts) ? result : await readState(signal)
           if (!mounted.current || signal?.aborted) return null
+          if (path === '/work-timeouts' && Object.entries(data.changes).some(([key, value]) => next?.workTimeouts?.[key] !== value)) {
+            confirmed = null
+            throw new Error('未能确认生成超时设置，请刷新后核对。')
+          }
           // Check-in errors describe claims. Only quota refresh errors belong in balance details.
           if (next) applyState(path === '/checkin/all' && next === result ? { ...next, errors: undefined } : next, replaceModels)
           if (result.quota) { setQuota(result.quota); setQuotaError('') }
@@ -1380,6 +1410,12 @@ window.__ModuleLoader__.load({
           return result
         } catch (error) {
           if (!mounted.current || signal?.aborted) return null
+          if (path === '/work-timeouts' && error.code === 'WORK_TIMEOUT_CONFLICT') {
+            // Refresh the conflicting fields without retrying the write.
+            try { const next = await readState(signal); if (next) applyState(next) } catch { /* Keep the draft for the next refresh. */ }
+            if (mounted.current && !signal?.aborted) setFlash({ text: error.message, error: true, path })
+            return null
+          }
           // A successful account edit is durable even if the following GET fails.
           if (confirmed && path === '/accounts/save') {
             setState((previous) => ({ ...previous, accounts: previous.accounts.map((account) => account.id === data.id ? { ...account, label: data.label } : account) }))
@@ -1400,7 +1436,7 @@ window.__ModuleLoader__.load({
             try { const next = await readState(signal); if (next) applyState(next) } catch { /* Keep the conservative local state. */ }
           }
           if (syncing && confirmed) setFlash({ text: `${success}页面状态刷新失败。${error.message}`, error: true, syncedId: data.id })
-          else setFlash({ text: confirmed ? `操作已完成，但页面状态刷新失败。请刷新页面确认结果。${error.message}` : error.message, error: true })
+          else setFlash({ text: confirmed ? `操作已完成，但页面状态刷新失败。请刷新页面确认结果。${error.message}` : error.message, error: true, path })
           return confirmed
         }
         finally { busyRef.current = false; if (mounted.current) { setBusy(''); if (syncing) setSwitchingId(null); setCheckingInId(null) } }
@@ -1753,6 +1789,49 @@ window.__ModuleLoader__.load({
           login.verification && isLoggingIn(login) ? h('div', { className: 'dbd-actions' }, h(Button, { disabled: !!busy || login.awaitingConfirmation !== true, busy: busy === '/login/confirm', onClick: () => run('/login/confirm', {}) }, '已完成核对，重新验证')) : null),
           isLoggingIn(login) ? h(Button, { disabled: !!busy, onClick: () => run('/login/cancel', {}, login.verification ? '账号验证已取消，本地暂停保持不变。' : '登录已取消。') }, login.verification ? '取消验证' : '取消登录') : login.verification ? null : h(Button, { disabled: !!busy, onClick: startLogin }, '重新登录')) : null,
         h('div', { className: 'dbd-footnote' }, h(Icon, { name: 'info', size: 13 }), h('span', null, (state.accountSwitchSupported === false ? '打开设置时，自动检查仅查询当前账号的登录、额度和今日签到状态。' : '添加账号后自动检查登录、额度和今日签到状态。') + '自动登录检查按账号每 24 小时最多一次；签到状态按北京时间每日更新，也可随时手动检查。点击积分可查看套餐明细。检查账号不会领取签到奖励或发送模型对话；模型测试会发送实际请求，可能消耗工作额度。账号备份含明文登录凭据，请妥善保管。')))
+      const workTimeoutPanel = () => {
+        const saved = state.workTimeouts
+        if (!saved) return null
+        const changes = Object.fromEntries(Object.entries(timeoutDraft).map(([key, edit]) => [key, Number(edit.value)]))
+        const payload = { ...saved, ...changes }
+        const conflicts = WORK_TIMEOUT_FIELDS.filter(({ key }) => timeoutDraft[key] && timeoutDraft[key].base !== saved[key])
+        const changed = Object.keys(changes).length > 0
+        const defaults = WORK_TIMEOUT_FIELDS.every(({ key, initial }) => payload[key] === initial)
+        const error = workTimeoutError(payload)
+        const changeDraft = (next) => {
+          setTimeoutDraft(next)
+          setFlash(previous => previous?.path === '/work-timeouts' ? null : previous)
+        }
+        const edit = (key, value) => changeDraft(previous => updateTimeoutDraft(previous, saved, { [key]: value }))
+        const resolve = (keepLocal) => {
+          const draft = { ...timeoutDraft }
+          for (const { key } of conflicts) {
+            if (keepLocal) draft[key] = { ...draft[key], base: saved[key] }
+            else delete draft[key]
+          }
+          changeDraft(draft)
+        }
+        const canSave = changed && !error && !conflicts.length
+        const save = () => {
+          if (!canSave) return
+          return run('/work-timeouts', { expected: saved, changes }, '生成超时设置已保存，对所有模型的新请求生效。')
+        }
+        return h('details', { className: 'dbd-activity-details dbd-work-timeouts', style: { marginBottom: 10 } },
+          h('summary', null, h(Icon, { name: 'chevron', size: 12 }), '生成超时', h('span', { style: { color: 'var(--dbd-muted)' } }, changed ? '· 有未保存的修改' : `· 单次最长 ${saved.totalMinutes} 分钟`)),
+          h('div', { className: 'dbd-activity-detail-panel' },
+            h('div', { className: 'dbd-actions' }, WORK_TIMEOUT_FIELDS.map(({ key, label, max }) =>
+              h('label', { key, className: 'dbd-field', style: { flex: '1 1 132px', minWidth: 0 } }, label,
+                h('input', { type: 'number', min: 1, max, step: 1, required: true, 'aria-label': label, value: timeoutDraft[key]?.value ?? saved[key], disabled: !!busy, onChange: e => edit(key, e.target.value) })))),
+            h('p', { className: 'dbd-description' }, '所有模型共用，保存后对新请求生效。收到新的思考内容、正文或图片时，空闲计时重新开始。单次总时限保持不变。'),
+            error ? h('p', { role: 'alert', style: { color: 'var(--dbd-error)' } }, error) : null,
+            conflicts.length ? h('div', { className: 'dbd-actions' },
+              h('span', { role: 'alert' }, '其他页面已更新', conflicts.map(({ key, label }) => label + '为 ' + saved[key]).join('、'), '。请选择这些字段要使用的值。'),
+              h(Button, { disabled: !!busy, onClick: () => resolve(false) }, '采用最新值'),
+              h(Button, { disabled: !!busy, onClick: () => resolve(true) }, '保留本地值')) : null,
+            h('div', { className: 'dbd-actions', style: { marginTop: 10, justifyContent: 'flex-end' } },
+              h(Button, { disabled: !!busy || defaults, onClick: () => changeDraft(updateTimeoutDraft({}, saved, DEFAULT_WORK_TIMEOUTS)) }, '恢复默认值'),
+              h(Button, { variant: 'primary', disabled: !!busy || !canSave, busy: busy === '/work-timeouts', onClick: save }, '保存超时设置'))))
+      }
       const modelsPanel = () => {
         if (state.modelStatePending) return h(Empty, { icon: 'models', title: '需要重新读取模型配置', text: '账号选择已变更，尚未读取到对应的模型配置。', action: h(Button, { disabled: !!busy, onClick: () => initialLoad() }, '重新读取') })
         const filtered = models.filter((model) => `${model.name} ${model.id} ${model.modelItemKey}`.toLowerCase().includes(search.toLowerCase()) && (modelFilter === 'all' || model.enabled))
@@ -1765,6 +1844,7 @@ window.__ModuleLoader__.load({
         return h(React.Fragment, null,
           h('div', { className: 'dbd-section-head' }, h('div', null, h('h2', null, '工作模型'), h('p', { className: 'dbd-description' }, `已启用 ${enabledModels.length} / ${models.length} 个 · 保存后更新 Harness 模型列表`), profileKey(state) ? h('p', { className: 'dbd-model-profile', role: 'status' }, '按账号保存 · ', activeAccount?.label || '当前账号') : state.autoSwitch === true ? h('p', { className: 'dbd-model-profile' }, '账号池共用默认配置') : null), h('div', { className: 'dbd-actions' }, h(Button, { className: 'dbd-model-batch-action', icon: 'check', disabled: (!!busy && !modelTestRun?.batch) || dirty || !batchModels.length || !hasAccount || modelTestStopRequested, busy: !!modelTestRun?.batch, title: modelTestRun?.batch ? '当前请求完成后停止后续模型测试' : dirty ? '请先保存模型配置再测试' : !hasAccount ? '请先登录并选择账号' : !batchModels.length ? '没有可批量测试的文本模型，生图需单独试生成' : `依次发送 ${batchModels.length} 个实际文本请求，可能消耗工作额度`, onClick: () => { if (modelTestRun?.batch) { modelTestStopRequestedRef.current = true; setModelTestStopRequested(true); return } void testModels(batchModels, true, 'text') } }, modelTestRun?.batch ? modelTestStopRequested ? '当前项完成后停止' : `停止后续测试 ${modelTestRun.completed}/${modelTestRun.total}` : `测试 ${batchModels.length} 个文本模型`), h(Button, { icon: 'refresh', disabled: !!busy || !state.accounts.length, busy: busy === '/models/discover', onClick: discover }, '同步在线目录'),)),
           h('p', { className: 'dbd-model-batch-note' }, modelTestRun?.batch ? '正在按列表顺序逐一发送文本请求。停止会等当前请求结束，不再发送下一项。' : '模型测试会发送真实工作请求，可能消耗额度。批量测试只测文本连通性，不包含生图；生图与图片输入均由你单独触发。'),
+          workTimeoutPanel(),
           h('div', { className: 'dbd-toolbar' },
             h('div', { className: 'dbd-search' }, h(Icon, { name: 'search', size: 15 }), h('input', { type: 'search', 'aria-label': '搜索模型名称', placeholder: '搜索模型名称…', value: search, onChange: (e) => setSearch(e.target.value) })),
             h('div', { className: 'dbd-actions dbd-model-filters' },

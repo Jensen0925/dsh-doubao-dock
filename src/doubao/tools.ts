@@ -180,9 +180,30 @@ export function buildToolContract(tools: readonly InboundTool[]): string {
   ].join('\n')
 }
 
+/** Harness CUA puts method and params on each branch of the root union. */
+export function methodSignature(schema: unknown): string | undefined {
+  if (!isJsonObject(schema) || schema.properties || !Array.isArray(schema.oneOf) || !schema.oneOf.length) return
+  const methods: Array<{ name: string; type: string }> = []
+  for (const branch of schema.oneOf) {
+    const props = branch?.properties
+    if (typeof props?.method?.const !== 'string' || !props.method.const || !props.params
+      || !Array.isArray(branch.required) || !branch.required.includes('method') || !branch.required.includes('params')) return
+    const params = isJsonObject(props.params) ? props.params : {}
+    const type = params.type === 'object' ? 'object' : compactSchemaType(params, 0)
+    methods.push({ name: props.method.const, type })
+  }
+  const shared = methods[0].type
+  const summary = methods.every(method => method.type === shared)
+    ? `{method: string (必填), params: ${shared} (必填)} method ∈ ${methods.map(method => method.name).join('|')}`
+    : methods.map(({ name, type }) => `{method: ${JSON.stringify(name)}, params: ${type}}`).join(' | ')
+  return compactText(summary, 320)
+}
+
 /** Keep only the call signature, never the full JSON Schema, in the prompt. */
 function summarizeParameters(schema: unknown): string {
   if (!isJsonObject(schema)) return '{}'
+  const signature = methodSignature(schema)
+  if (signature) return signature
   const properties = isJsonObject(schema.properties) ? schema.properties : {}
   const required = new Set(Array.isArray(schema.required) ? schema.required.filter((item): item is string => typeof item === 'string') : [])
   const ordered = Object.entries(properties).sort(([left], [right]) => Number(required.has(right)) - Number(required.has(left)))
@@ -280,9 +301,10 @@ export function parseToolCalls(
   let rest = '', cursor = 0
   for (const fence of fences) if (removed.has(fence)) { rest += text.slice(cursor, fence.start); cursor = fence.end }
   rest += text.slice(cursor)
-  const cleanText = rejectedCalls
-    ? [rest, '工具调用未执行：调用未在本次 DSH 工具列表中，或参数不符合声明。'].filter(Boolean).join('\n\n')
-    : rest
+  const rejection = rejectedReasons.has('unclosed-fence')
+    ? '工具调用内容不完整，未交给 Harness 执行。'
+    : '工具调用未执行：调用未在本次 DSH 工具列表中，或参数不符合声明。'
+  const cleanText = rejectedCalls ? [rest, rejection].filter(Boolean).join('\n\n') : rest
   return {
     calls: dedupeCalls(calls), text: cleanText, rejectedCalls,
     ...(rejectedCalls ? { rejectedReasons: [...rejectedReasons], rejectedToolNames: [...rejectedToolNames] } : {}),
@@ -359,8 +381,8 @@ function parseCallJsonList(
     let serialized: string
     try { serialized = serializeArguments(args) } catch { reject('invalid-json'); continue }
     let matches = false
-    try { matches = matchesDeclaredSchema(declared.function?.parameters, args, 0, patterns) }
-    catch { /* A regex error or timeout rejects the whole call, including under not/anyOf. */ }
+    try { matches = matchesDeclaredSchema(declared.function?.parameters, args, patterns) }
+    catch { /* Exhausted budgets reject the whole call, including under not/anyOf. */ }
     if (!matches) { reject('schema-mismatch'); continue }
     calls.push({ name, arguments: serialized })
   }
@@ -379,7 +401,7 @@ const SCHEMA_ANNOTATIONS = new Set([
 ])
 const SCHEMA_KEYWORDS = new Set([
   'type', 'const', 'enum', 'properties', 'required', 'additionalProperties',
-  '$defs', 'definitions',
+  '$defs', 'definitions', '$ref', 'propertyNames', 'multipleOf',
   'minProperties', 'maxProperties', 'items', 'prefixItems', 'uniqueItems',
   'minItems', 'maxItems', 'contains',
   'minLength', 'maxLength', 'pattern', 'minimum', 'maximum',
@@ -390,11 +412,32 @@ const NON_NEGATIVE_INTEGER_KEYWORDS = new Set([
   'minProperties', 'maxProperties', 'minItems', 'maxItems', 'minLength', 'maxLength',
 ])
 
-function schemaIsSupported(schema: unknown, depth: number, patterns: SchemaPatterns): boolean {
+interface SchemaCheck {
+  patterns: SchemaPatterns
+  definitions?: Record<string, unknown>
+  remainingRefs: number
+}
+
+// Only single-segment references into the root $defs. Never fetch a URI or
+// follow inherited names. A boolean false definition is a valid schema.
+function localDefinition(ref: unknown, check: SchemaCheck): unknown {
+  if (typeof ref !== 'string' || !check.definitions) return undefined
+  const name = /^#\/\$defs\/([\w.-]+)$/.exec(ref)?.[1]
+  return name && Object.hasOwn(check.definitions, name) ? check.definitions[name] : undefined
+}
+
+function schemaIsSupported(schema: unknown, depth: number, check: SchemaCheck): boolean {
   if (typeof schema === 'boolean') return true
   if (!isJsonObject(schema) || depth > 24) return false
+  // A nested $id changes the reference base only within its own subtree.
+  // Keep validating its constraints, but reject any references in that scope.
+  if (depth > 0 && Object.hasOwn(schema, '$id')) check = { ...check, definitions: undefined }
   for (const [key, child] of Object.entries(schema)) {
     if (!SCHEMA_KEYWORDS.has(key) && !SCHEMA_ANNOTATIONS.has(key)) return false
+    if (key === '$ref' && localDefinition(child, check) === undefined) return false
+    // Zod emits multipleOf: 1 for CUA's integral limits. Decimal divisors
+    // would need decimal arithmetic, so keep rejecting them.
+    if (key === 'multipleOf' && (typeof child !== 'number' || !Number.isSafeInteger(child) || child <= 0)) return false
     if (key === 'type' && !(typeof child === 'string'
       ? SCHEMA_TYPES.has(child)
       : Array.isArray(child) && child.length > 0 && child.every(type => typeof type === 'string' && SCHEMA_TYPES.has(type)))) return false
@@ -405,17 +448,15 @@ function schemaIsSupported(schema: unknown, depth: number, patterns: SchemaPatte
     if (['minimum', 'maximum', 'exclusiveMinimum', 'exclusiveMaximum'].includes(key)
       && (typeof child !== 'number' || !Number.isFinite(child))) return false
     if (key === 'pattern') {
-      if (typeof child !== 'string' || !patterns.supports(child)) return false
+      if (typeof child !== 'string' || !check.patterns.supports(child)) return false
     }
     if (key === 'properties' || key === '$defs' || key === 'definitions') {
-      if (!isJsonObject(child) || !Object.values(child).every(value => schemaIsSupported(value, depth + 1, patterns))) return false
-    } else if (key === 'items' || key === 'not' || key === 'additionalProperties') {
-      if (!(typeof child === 'boolean' || schemaIsSupported(child, depth + 1, patterns))) return false
+      if (!isJsonObject(child) || !Object.values(child).every(value => schemaIsSupported(value, depth + 1, check))) return false
+    } else if (key === 'items' || key === 'not' || key === 'additionalProperties' || key === 'propertyNames' || key === 'contains') {
+      if (!schemaIsSupported(child, depth + 1, check)) return false
     } else if (key === 'prefixItems' || key === 'allOf' || key === 'anyOf' || key === 'oneOf') {
       if (!Array.isArray(child) || (key !== 'prefixItems' && child.length === 0)
-        || !child.every(value => schemaIsSupported(value, depth + 1, patterns))) return false
-    } else if (key === 'contains') {
-      if (!(typeof child === 'boolean' || schemaIsSupported(child, depth + 1, patterns))) return false
+        || !child.every(value => schemaIsSupported(value, depth + 1, check))) return false
     }
   }
   return true
@@ -426,12 +467,24 @@ function schemaIsSupported(schema: unknown, depth: number, patterns: SchemaPatte
  * the final execution/permission gate; this prevents the model bridge from
  * handing an undeclared function or obviously invalid object to that gate.
  */
-function matchesDeclaredSchema(schema: unknown, value: unknown, depth: number, patterns: SchemaPatterns): boolean {
+function matchesDeclaredSchema(schema: unknown, value: unknown, patterns: SchemaPatterns): boolean {
   if (schema === undefined) return isJsonObject(value)
+  const definitions = isJsonObject(schema) && isJsonObject(schema.$defs) ? schema.$defs : undefined
+  const check = { patterns, definitions, remainingRefs: 8192 }
+  // Validate every branch once, including unused definitions, without
+  // expanding recursive JSON values until there is actual input to check.
+  return schemaIsSupported(schema, 0, check) && matchesSchema(schema, value, 0, check)
+}
+
+function matchesSchema(schema: unknown, value: unknown, depth: number, check: SchemaCheck): boolean {
+  if (depth > 24) throw new RangeError('Tool schema nesting limit exceeded')
   if (typeof schema === 'boolean') return schema
   if (!isJsonObject(schema)) return false
-  if (depth > 24) return false
-  if (!schemaIsSupported(schema, depth, patterns)) return false
+  const matches = (part: unknown, input: unknown) => matchesSchema(part, input, depth + 1, check)
+  if (Object.hasOwn(schema, '$ref')) {
+    if (--check.remainingRefs < 0) throw new RangeError('Tool schema reference limit exceeded')
+    if (!matches(localDefinition(schema.$ref, check), value)) return false
+  }
 
   const typeMatches = (type: unknown): boolean => {
     if (typeof type !== 'string') return true
@@ -452,7 +505,7 @@ function matchesDeclaredSchema(schema: unknown, value: unknown, depth: number, p
   if ('const' in schema && !jsonDeepEqual(value, schema.const)) return false
   if (Array.isArray(schema.enum) && !schema.enum.some((candidate) => jsonDeepEqual(value, candidate))) return false
   if (typeof schema.pattern === 'string' && typeof value === 'string') {
-    if (!patterns.matches(schema.pattern, value)) return false
+    if (!check.patterns.matches(schema.pattern, value)) return false
   }
 
   if (isJsonObject(value)) {
@@ -462,12 +515,13 @@ function matchesDeclaredSchema(schema: unknown, value: unknown, depth: number, p
     if (typeof schema.minProperties === 'number' && Object.keys(value).length < schema.minProperties) return false
     if (typeof schema.maxProperties === 'number' && Object.keys(value).length > schema.maxProperties) return false
     for (const [key, child] of Object.entries(value)) {
+      if (schema.propertyNames !== undefined && !matches(schema.propertyNames, key)) return false
       if (Object.hasOwn(properties, key)) {
         const childSchema = properties[key]
-        if (!matchesDeclaredSchema(childSchema, child, depth + 1, patterns)) return false
+        if (!matches(childSchema, child)) return false
       } else if (schema.additionalProperties === false) {
         return false
-      } else if (isJsonObject(schema.additionalProperties) && !matchesDeclaredSchema(schema.additionalProperties, child, depth + 1, patterns)) {
+      } else if (isJsonObject(schema.additionalProperties) && !matches(schema.additionalProperties, child)) {
         return false
       }
     }
@@ -477,11 +531,11 @@ function matchesDeclaredSchema(schema: unknown, value: unknown, depth: number, p
     if (typeof schema.maxItems === 'number' && value.length > schema.maxItems) return false
     if (Array.isArray(schema.prefixItems)) {
       for (const [index, itemSchema] of schema.prefixItems.entries()) {
-        if (index < value.length && !matchesDeclaredSchema(itemSchema, value[index], depth + 1, patterns)) return false
+        if (index < value.length && !matches(itemSchema, value[index])) return false
       }
       const rest = value.slice(schema.prefixItems.length)
-      if ((typeof schema.items === 'boolean' || isJsonObject(schema.items)) && rest.some((item) => !matchesDeclaredSchema(schema.items, item, depth + 1, patterns))) return false
-    } else if ((typeof schema.items === 'boolean' || isJsonObject(schema.items)) && value.some((item) => !matchesDeclaredSchema(schema.items, item, depth + 1, patterns))) return false
+      if (schema.items !== undefined && rest.some(item => !matches(schema.items, item))) return false
+    } else if (schema.items !== undefined && value.some(item => !matches(schema.items, item))) return false
     if (schema.uniqueItems === true) {
       const seen = new Set<string>()
       for (const item of value) {
@@ -490,7 +544,7 @@ function matchesDeclaredSchema(schema: unknown, value: unknown, depth: number, p
         seen.add(key)
       }
     }
-    if (schema.contains !== undefined && !value.some((item) => matchesDeclaredSchema(schema.contains, item, depth + 1, patterns))) return false
+    if (schema.contains !== undefined && !value.some(item => matches(schema.contains, item))) return false
   }
   if (typeof value === 'string') {
     const length = typeof schema.minLength === 'number' || typeof schema.maxLength === 'number' ? Array.from(value).length : 0
@@ -498,15 +552,16 @@ function matchesDeclaredSchema(schema: unknown, value: unknown, depth: number, p
     if (typeof schema.maxLength === 'number' && length > schema.maxLength) return false
   }
   if (typeof value === 'number') {
+    if (typeof schema.multipleOf === 'number' && value % schema.multipleOf !== 0) return false
     if (typeof schema.minimum === 'number' && value < schema.minimum) return false
     if (typeof schema.maximum === 'number' && value > schema.maximum) return false
     if (typeof schema.exclusiveMinimum === 'number' && value <= schema.exclusiveMinimum) return false
     if (typeof schema.exclusiveMaximum === 'number' && value >= schema.exclusiveMaximum) return false
   }
-  if (Array.isArray(schema.allOf) && !schema.allOf.every((part) => matchesDeclaredSchema(part, value, depth + 1, patterns))) return false
-  if (Array.isArray(schema.anyOf) && !schema.anyOf.some((part) => matchesDeclaredSchema(part, value, depth + 1, patterns))) return false
-  if (Array.isArray(schema.oneOf) && schema.oneOf.filter((part) => matchesDeclaredSchema(part, value, depth + 1, patterns)).length !== 1) return false
-  if ('not' in schema && matchesDeclaredSchema(schema.not, value, depth + 1, patterns)) return false
+  if (Array.isArray(schema.allOf) && !schema.allOf.every(part => matches(part, value))) return false
+  if (Array.isArray(schema.anyOf) && !schema.anyOf.some(part => matches(part, value))) return false
+  if (Array.isArray(schema.oneOf) && schema.oneOf.filter(part => matches(part, value)).length !== 1) return false
+  if ('not' in schema && matches(schema.not, value)) return false
   return true
 }
 

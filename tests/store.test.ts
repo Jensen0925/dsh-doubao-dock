@@ -33,6 +33,48 @@ test('accounts saved by the retired desktop reader remain readable and manageabl
  assert.equal(restored.account()?.label,'保留的账号');assert.equal(restored.account()?.session.cookie,session.cookie)
  assert.ok(!JSON.stringify(restored.publicAccounts()).includes(session.cookie))
 })
+test('missing or malformed generation limits fall back without rewriting existing account data',t=>{
+ const dir=scratch(t),store=new DockStore(dir)
+ const {id}=store.saveSession(session,{userId:'timeout-legacy'},'已有账号','manual')
+ const raw=JSON.parse(readFileSync(store.file,'utf8'))
+ const defaults={firstResponseSeconds:180,idleSeconds:180,totalMinutes:30}
+ for(const workTimeouts of [undefined,null,{...defaults,idleSeconds:'180'},{...defaults,extra:'private'}]){
+  const source=JSON.stringify({...raw,workTimeouts})
+  writeFileSync(store.file,source)
+  const restored=new DockStore(dir)
+  assert.deepEqual(restored.snapshot().workTimeouts,defaults)
+  assert.equal(restored.account(id)?.session.cookie,session.cookie)
+  assert.throws(()=>restored.mutate(d=>{d.workTimeouts.idleSeconds=0}),/超时/)
+  assert.equal(readFileSync(store.file,'utf8'),source)
+ }
+})
+test('generation limits preserve the exact 4 MB capacity of legacy account data',t=>{
+ const dir=scratch(t),store=new DockStore(dir)
+ const {workTimeouts,...legacy}=store.snapshot()
+ const query=Object.fromEntries(Array.from({length:80},(_,i)=>['q'+i,'图'.repeat(2048)]))
+ legacy.accounts=Array.from({length:8},(_,i)=>({
+  id:'a'+i,label:'a'+i,source:'manual',createdAt:session.capturedAt,
+  session:{...session,query,cookie:'sessionid='+'x'.repeat(5000)},
+ }))
+ legacy.activeAccountId=legacy.accounts[0].id
+ const encode=()=>JSON.stringify(legacy,null,2)+'\n'
+ legacy.accounts[0].session.cookie+='x'.repeat(4_000_000-Buffer.byteLength(encode()))
+ const source=encode()
+ assert.equal(Buffer.byteLength(source),4_000_000)
+ writeFileSync(store.file,source)
+ const restored=new DockStore(dir)
+ assert.deepEqual(restored.snapshot('workTimeouts').workTimeouts,workTimeouts)
+ const limits={firstResponseSeconds:3600,idleSeconds:3600,totalMinutes:240}
+ restored.mutate(d=>{d.workTimeouts=limits})
+ assert.throws(()=>restored.rename('a0','a0x'),/4 MB/)
+ const reopened=new DockStore(dir)
+ assert.deepEqual(reopened.snapshot('workTimeouts').workTimeouts,limits)
+ assert.equal(reopened.account()?.label,'a0')
+ assert.equal(reopened.account()?.session.cookie,legacy.accounts[0].session.cookie)
+ legacy.accounts[0].label+='x'
+ writeFileSync(store.file,encode())
+ assert.throws(()=>new DockStore(dir),/配置无法读取/)
+},15_000)
 test('a rejected mutation leaves disk and memory untouched',t=>{
  const store=new DockStore(scratch(t));store.saveSession(session,{},'账号','manual');const before=readFileSync(store.file,'utf8')
  assert.throws(()=>store.mutate(d=>{d.accounts=[];throw Error('rollback')}))

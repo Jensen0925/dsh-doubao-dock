@@ -66,7 +66,7 @@ https://raw.githubusercontent.com/Jensen0925/dsh-doubao-dock/main/market-index.j
 
 `dsh-doubao-dock@0.4.3` 已于 2026-12-05 发布到 npm 与 GitHub Releases，将自动签到开始时间调整为每天北京时间 09:00，并在领取前复查时间及跨日状态；手动签到不受影响。发布工作流已通过，GitHub Release 提供安装包与 `SHA256SUMS`，插件索引按 npm 的真实发布时间同步指向 0.4.3。
 
-`dsh-doubao-dock@0.4.2` 已于 2026-12-04 发布到 npm 与 GitHub Releases，优化流式解析、会话存储、状态读取与前端格式化，修复响应读取、登录清理、停用后的操作及迟到响应等边界问题。发布工作流已通过，GitHub Release 提供安装包与 `SHA256SUMS`，插件索引按 npm 的真实发布时间同步指向 0.4.2。性能数据与验证范围见[工程审查记录](docs/AUDIT-2026-12-04.md)。
+`dsh-doubao-dock@0.4.2` 已于 2026-12-04 发布到 npm 与 GitHub Releases，优化流式解析、会话存储、状态读取与前端格式化，修复响应读取、登录清理、停用后的操作及迟到响应等边界问题。发布工作流已通过，GitHub Release 提供安装包与 `SHA256SUMS`，插件索引按 npm 的真实发布时间同步指向 0.4.2。性能数据与验证范围见[工程审查记录](https://github.com/Jensen0925/dsh-doubao-dock/blob/v0.4.2/docs/AUDIT-2026-12-04.md)。
 
 `dsh-doubao-dock@0.4.1` 已于 2026-12-04 发布到 npm 与 GitHub Releases，主要修复会话续接、请求频控、原生工具交接及上下文压缩，并减少自动标题和普通对话的额外请求。发布工作流已通过，GitHub Release 提供安装包与 `SHA256SUMS`，插件索引按 npm 的真实发布时间同步指向 0.4.1。
 
@@ -175,7 +175,7 @@ git push origin vNEXT_VERSION
 
 推送 `v*` 标签会触发正式发布。手动运行时，只有显式设置 `dry_run=false` 并选择已存在的版本标签才允许发布；所选标签必须与该提交的 `package.json` 版本一致。分支上的手动验证应保持默认 dry-run。
 
-工作流复用完整 CI，在 Node.js 22/24 检查类型、离线测试、构建和安装包，另外运行 Chrome UI 检查与 DeepSeek Harness `0.2.2-rc.5`、`0.3.0-rc.1` 插件安装检查。正式发布前确认标签匹配且目标版本尚未发布，发布使用禁用依赖缓存的检查结果，下载通过检查的安装包并验证 SHA256，然后用 OIDC 将同一份 `.tgz` 发布到 npm，附带 provenance。
+工作流复用完整 CI，在 Node.js 22/24 检查类型、离线测试、构建和安装包，另外运行 Chrome UI 检查与 DeepSeek Harness `0.2.2-rc.5`、`0.3.0-rc.1` 和 `0.3.0-rc.2` 插件安装检查。正式发布前确认标签匹配且目标版本尚未发布，发布使用禁用依赖缓存的检查结果，下载通过检查的安装包并验证 SHA256，然后用 OIDC 将同一份 `.tgz` 发布到 npm，附带 provenance。
 
 正式版使用 npm `latest`，带预发布标识的版本使用 `next`。npm 发布成功后，工作流创建 GitHub Release，附上安装包、`SHA256SUMS` 和自动生成的发布说明；预发布版本标记为 Pre-release。
 

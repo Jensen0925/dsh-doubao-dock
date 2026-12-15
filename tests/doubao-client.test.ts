@@ -762,6 +762,49 @@ test('responder authentication failure promptly cancels a stalled SSE reader', a
   assert.equal(cancelled, true)
 })
 
+test.each(['handoff', 'error', 'total', 'cancel'] as const)('710010702 preserves the ACK grace window and respects the request lifecycle (%s)', async outcome => {
+  vi.useFakeTimers()
+  const caller = new AbortController()
+  let polling!: () => void
+  const started = new Promise<void>(resolve => { polling = resolve })
+  const requests: string[] = []
+  const client = new DoubaoClient({
+    session, timeoutMs: outcome === 'total' ? 1200 : undefined,
+    workTimeouts: { firstResponseSeconds: 1, idleSeconds: 1, totalMinutes: 1 },
+    requestForTests: async (url, init) => {
+      const endpoint = path(url)
+      requests.push(endpoint)
+      if (endpoint === PATHS.chat) {
+        const partial = outcome === 'error' || outcome === 'cancel' ? frame('STREAM_CHUNK', textBlock('partial')) : ''
+        return new Response(partial + frame('STREAM_ERROR', { error_code: 710010702 }))
+      }
+      if (endpoint === PATHS.ack) {
+        polling()
+        if (outcome === 'total' || outcome === 'cancel') return pendingUntilAbort(init?.signal)
+        await new Promise(resolve => setTimeout(resolve, 1200))
+        init?.signal?.throwIfAborted()
+        if (outcome === 'error') return finishedAck()
+        const command = { id: 'work_apply', input: { operations: [{ type: 'write_file', path: 'a.txt', content: 'x' }] } }
+        return Response.json({ code: 0, data: { msgs: [{ body: { cmd_call: command } }] } })
+      }
+      return Response.json({ code: 0 })
+    },
+  })
+  const run = collect(client.streamWorkChat('write', { model, signal: caller.signal, declaredTools: [{ type: 'function', function: { name: 'write_file' } }] }))
+  try {
+    await started
+    if (outcome === 'cancel') setTimeout(() => caller.abort(), 1200)
+    const checked = outcome === 'handoff' ? run.then(events => {
+      assert.equal(events.at(-1)?.handoff, true)
+      assert.equal(events.at(-1)?.toolCalls?.[0].name, 'write_file')
+    }) : assert.rejects(run, outcome === 'error' ? { code: 'TASK_RUNTIME_UNAVAILABLE', upstreamCode: 710010702 }
+      : outcome === 'total' ? { code: 'TIMEOUT', timeoutKind: 'total' } : { name: 'AbortError' })
+    await Promise.all([checked, vi.advanceTimersByTimeAsync(1200)])
+    assert.deepEqual(requests, outcome === 'handoff' ? [PATHS.chat, PATHS.ack, PATHS.upload, PATHS.complete] : [PATHS.chat, PATHS.ack])
+    assert.equal(vi.getTimerCount(), 0)
+  } finally { caller.abort(); vi.useRealTimers() }
+})
+
 test('710010702 during an accepted HANDOFF does not lose the pending Host call', async () => {
   let streamController: ReadableStreamDefaultController<Uint8Array> | undefined
   const client = new DoubaoClient({ session, requestForTests: async url => {

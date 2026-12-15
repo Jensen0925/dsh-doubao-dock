@@ -155,6 +155,25 @@ test('a proven complete prefix continues the same cloud thread with only new mes
   assert.equal(conversations.get(base.sessionId!, account)?.context?.messageHashes.length, 4)
 })
 
+test('an old empty CUA signature refreshes once, then resumes incremental turns', async () => {
+  const { adapter, calls, conversations } = setup()
+  const branch = { properties: { method: { const: 'getCapabilities' }, params: { type: 'object' } }, required: ['method', 'params'], type: 'object' }
+  const request = { ...base, tools: [{ name: 'cua', parameters: { oneOf: [branch], type: 'object' } }] }
+  const first = await collect(adapter.stream(request))
+  const saved = conversations.get(base.sessionId!, account)!
+  // SHA-256 of the canonical tool list saved before method summaries were rendered.
+  saved.context!.toolsHash = '53ff88ff3c56a9ca1e1e9310a9e77176d6487ad8d9784c73f5f5a9117ac19b62'
+  conversations.set(base.sessionId!, account, saved)
+  const messages = [...base.messages!, assistant(first), { role: 'user', content: 'next question' }]
+  const second = await collect(adapter.stream({ ...request, messages }))
+  assert.equal(calls[1].options.clearContext, true)
+  assert.match(calls[1].prompt, /first question/)
+  assert.match(calls[1].prompt, /method.*params.*getCapabilities/)
+  await collect(adapter.stream({ ...request, messages: [...messages, assistant(second), { role: 'user', content: 'continue' }] }))
+  assert.equal(calls[2].options.clearContext, false)
+  assert.equal(calls[2].prompt, '[user] continue')
+})
+
 test('tool-result continuation matches the actual generated tool id and excludes replayed tool instructions', async () => {
   const { adapter, calls } = setup(async function* (options, index) {
     yield { conversation: { conversationId: options.conversation?.conversationId ?? 'tool-cloud', messageIndex: index } }

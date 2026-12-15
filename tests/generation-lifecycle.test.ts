@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, vi, type TestContext } from 'vitest'
 import { createDoubaoAdapter, type HostChunk } from '../src/adapter.js'
-import { DoubaoClient } from '../src/doubao/client.js'
+import { DoubaoClient, WorkTimeoutError } from '../src/doubao/client.js'
 import { PATHS } from '../src/doubao/protocol.js'
 import { resetAccountScheduler } from '../src/doubao/request-scheduler.js'
 import { DockService, publicError } from '../src/service.js'
@@ -107,6 +107,57 @@ function fixture(t: TestContext) {
   }
 }
 
+test.each(['first-response', 'idle'] as const)('native workspace initialization resumes the %s deadline based on model output', async kind => {
+  vi.useFakeTimers()
+  const uploading = deferred(), release = deferred(), initialized = deferred()
+  let writer!: ReadableStreamDefaultController<Uint8Array>
+  let cancelled = false, ackCount = 0
+  const client = new DoubaoClient({
+    session: { cookie: 'sessionid=offline', userAgent: 'Offline', query: { aid: 'test', device_id: 'test' }, capturedAt: '2026-12-14' },
+    workTimeouts: { firstResponseSeconds: 5, idleSeconds: 2, totalMinutes: 1 },
+    requestForTests: async url => {
+      const path = new URL(String(url)).pathname
+      if (path === PATHS.chat) return new Response(new ReadableStream<Uint8Array>({
+        start(controller) { writer = controller },
+        cancel() { cancelled = true },
+      }))
+      if (path === PATHS.ack) {
+        const init = { id: 'init_agent_workspace', input: { operations: [{ type: 'ensure_dir', path: '.sessions' }] } }
+        const body = ackCount++ === 0 ? { cmd_call: init } : { agent_finished: {} }
+        if (ackCount === 2) initialized.resolve()
+        return Response.json({ code: 0, data: { msgs: [{ body }] } })
+      }
+      if (path === PATHS.upload) { uploading.resolve(); await release.promise }
+      else assert.equal(path, PATHS.complete)
+      return Response.json({ code: 0 })
+    },
+  })
+  const result = (async () => {
+    for await (const event of client.streamWorkChat('test', { model, requestMode: 'task' })) assert.equal(event.text, 'partial')
+  })().catch((error: unknown) => error)
+  try {
+    await uploading.promise
+    if (kind === 'idle') writer.enqueue(frame('STREAM_CHUNK', { block_type: 10000, block_id: 'answer', content: { text_block: { text: 'partial' } } }))
+    await vi.advanceTimersByTimeAsync(6000)
+    assert.equal(cancelled, false, 'the active command is governed only by the total deadline')
+    release.resolve()
+    await initialized.promise
+    await vi.advanceTimersByTimeAsync(kind === 'idle' ? 1999 : 4999)
+    assert.equal(cancelled, false, 'workspace metadata alone does not start the idle deadline')
+    await vi.advanceTimersByTimeAsync(1)
+    assert.equal(cancelled, true)
+    const error = await result
+    assert.ok(error instanceof WorkTimeoutError)
+    assert.equal(error.timeoutKind, kind)
+    assert.equal(error.diagnostics.nativeCommands, 1)
+  } finally {
+    release.resolve()
+    await vi.runAllTimersAsync()
+    await result
+    vi.useRealTimers()
+  }
+})
+
 test('Harness and multiple settings model tests share FIFO generation admission through complete SSE cleanup', async t => {
   const f = fixture(t), active = f.job('active', true), firstTest = f.job('test-one', true), secondTest = f.job('test-two')
   const harness = f.harness('active')
@@ -130,6 +181,44 @@ test('Harness and multiple settings model tests share FIFO generation admission 
   f.finish('test-two')
   assert.equal((await one).ok, true)
   assert.equal((await two).ok, true)
+})
+
+test('a final SSE frame releases the account after at most three seconds of stalled reader cleanup', async t => {
+  const f = fixture(t), active = f.job('active', true)
+  f.job('next')
+  const run = f.harness('active')
+  await active.started.promise
+  const next = f.testModel('next')
+  f.finish('active')
+  await active.cleaning.promise
+  await vi.advanceTimersByTimeAsync(2999)
+  assert.deepEqual(f.requests.map(row => row.name), ['active'])
+  await vi.advanceTimersByTimeAsync(1)
+  assert.deepEqual(f.requests.map(row => row.name), ['active', 'next'])
+  assert.deepEqual((await run).at(-1), { type: 'finish', reason: { kind: 'stop' } })
+  f.finish('next')
+  assert.equal((await next).ok, true)
+})
+
+test('a timed-out generation with stalled reader cleanup keeps unconfirmed work blocked after three seconds', async t => {
+  const f = fixture(t), active = f.job('unconfirmed', true)
+  f.job('queued')
+  let settled = false
+  const run = f.harness('unconfirmed').then(chunks => { settled = true; return chunks })
+  await active.started.promise
+  const queued = assert.rejects(f.testModel('queued'), { code: 'GENERATION_UNCONFIRMED' })
+  await vi.advanceTimersByTimeAsync(180_000)
+  await active.cleaning.promise
+  await vi.advanceTimersByTimeAsync(2999)
+  assert.equal(settled, false)
+  await vi.advanceTimersByTimeAsync(1)
+  assert.equal(settled, true)
+  assert.equal(failure(await run), 'TIMEOUT')
+  await queued
+  active.cleanup.resolve()
+  await vi.advanceTimersByTimeAsync(0)
+  assert.equal(failure(await f.harness('queued')), 'GENERATION_UNCONFIRMED')
+  assert.deepEqual(f.requests.map(row => row.name), ['unconfirmed'])
 })
 
 test('a rejected model test releases its lease, while cancellation without an ACK pauses queued generations after cleanup', async t => {

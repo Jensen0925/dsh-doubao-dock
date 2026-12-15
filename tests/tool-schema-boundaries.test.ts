@@ -105,6 +105,52 @@ test('tool schemas enforce boolean subschemas for properties, arrays and composi
   }
 })
 
+test('local tool references enforce definitions, sibling constraints and property names', () => {
+  const schema = {
+    $defs: { count: { type: 'number', multipleOf: 2 } },
+    propertyNames: { pattern: '^count$' },
+    additionalProperties: { $ref: '#/$defs/count', minimum: 2 },
+  }
+  assert.equal(parse(schema, { count: 4 }).calls.length, 1)
+  for (const args of [{ count: 0 }, { count: 3 }, { count: '4' }, { other: 4 }]) {
+    assert.equal(parse(schema, args).rejectedCalls, true)
+  }
+  for (const multipleOf of [0, -1, 0.5, '1']) {
+    assert.equal(parse({ properties: { count: { multipleOf } } }, { count: 4 }).rejectedCalls, true)
+  }
+})
+
+test('nested schema IDs are compatible with definitions when no references need resolving', () => {
+  const schema = {
+    type: 'object', properties: { count: { type: 'integer' } },
+    $defs: { unused: { $id: 'urn:example:unused', type: 'integer' } },
+  }
+  assert.equal(parse(schema, { count: 1 }).calls.length, 1)
+  assert.equal(parse(schema, { count: '1' }).rejectedCalls, true)
+})
+
+test('references inside a nested schema resource cannot resolve against root definitions', () => {
+  const nested = { properties: { count: { $ref: '#/$defs/count' } }, $id: 'urn:example:nested' }
+  const schema = { $defs: { count: { type: 'integer' } }, anyOf: [true, nested] }
+  assert.equal(parse(schema, { count: 1 }).rejectedCalls, true)
+  const siblings = {
+    $defs: schema.$defs,
+    properties: { label: { $id: 'urn:example:label', type: 'string' }, count: { $ref: '#/$defs/count' } },
+  }
+  assert.equal(parse(siblings, { label: 'a', count: 1 }).calls.length, 1)
+  assert.equal(parse(siblings, { label: 'a', count: '1' }).rejectedCalls, true)
+})
+
+test('unsupported references and unbounded recursion cannot be masked by composition', () => {
+  for (const $ref of ['#/$defs/missing', '#/$defs/toString', '#/$defs/x/y', 'https://example.invalid/schema']) {
+    assert.equal(parse({ $defs: {}, anyOf: [true, { $ref }] }, {}).rejectedCalls, true)
+  }
+  const ref = { $ref: '#/$defs/self' }
+  const $defs = { self: ref }
+  assert.equal(parse({ $defs, not: ref }, {}).rejectedCalls, true)
+  assert.equal(parse({ $defs, anyOf: [ref, true] }, {}).rejectedCalls, true)
+})
+
 test('tool schema string lengths count Unicode code points', () => {
   const schema = { properties: { value: { type: 'string', minLength: 1, maxLength: 1 } } }
   assert.equal(parse(schema, { value: '😀' }).calls.length, 1)
