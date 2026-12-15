@@ -196,7 +196,10 @@ test('all image upload stages share the account HTTP bucket with other clients w
       if (stage === PATHS.chat) return new Response(frame('STREAM_CHUNK', { block_type: 10000, block_id: 'reply', content: { text_block: { text: 'image reply' } } }) + frame('SSE_REPLY_END', { end_type: 3 }))
       return uploadResponse(stage)
     }
-    const client = new DoubaoClient({ session, accountId, requestForTests: fetcher })
+    // The five seconds spent uploading and waiting for tokens must not
+    // consume even a one-second first-response budget.
+    const client = new DoubaoClient({ session, accountId, requestForTests: fetcher,
+      workTimeouts: { firstResponseSeconds: 1, idleSeconds: 2, totalMinutes: 1 } })
     const generated = collect(client.streamWorkChat('describe', { model, requestMode: 'chat', images: [image] }))
     await vi.advanceTimersByTimeAsync(0)
     const identity = new DoubaoClient({ session, accountId, requestForTests: fetcher }).getIdentity()
@@ -298,7 +301,7 @@ test.each(['cancel', 'timeout'] as const)('%s during image-upload admission prev
       starts.push(stage)
       return uploadResponse(stage)
     } })
-    const failed = assert.rejects(collect(client.streamWorkChat('describe', { model, requestMode: 'chat', images: [image], signal: controller.signal })), mode === 'cancel' ? { name: 'AbortError' } : { code: 'TIMEOUT', status: 504 })
+    const failed = assert.rejects(collect(client.streamWorkChat('describe', { model, requestMode: 'chat', images: [image], signal: controller.signal })), mode === 'cancel' ? { name: 'AbortError' } : { code: 'TIMEOUT', status: 504, phase: 'preparing', timeoutKind: 'total' })
     await vi.advanceTimersByTimeAsync(0)
     if (mode === 'cancel') controller.abort()
     await vi.advanceTimersByTimeAsync(1000)

@@ -9,7 +9,9 @@ const HARNESS_TOOLS = new Set([
   'read_file', 'write_file', 'edit_file',
   'bash', 'pwsh', 'ask_user_question', 'present',
   'office_render', 'office_convert', 'office_recalculate',
-  'web_fetch', 'web_search', 'cua', 'todo_write', 'working_directory',
+  'web_fetch', 'web_search', 'todo_write', 'working_directory',
+  // Harness exposes only the desktop binding in its dedicated CUA runtime.
+  'cua', 'cua_run_code',
   'load_workspace_dependencies', 'job_output', 'job_list', 'job_kill',
   'terminal_open', 'terminal_send', 'terminal_read', 'terminal_signal', 'terminal_close', 'terminal_list',
   'get_goal', 'create_goal', 'update_goal', 'schedule_create', 'schedule_list', 'schedule_view', 'schedule_edit',

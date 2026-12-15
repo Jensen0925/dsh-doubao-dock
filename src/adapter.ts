@@ -8,7 +8,7 @@ import { createThinkingLoopGuard, thinkingGuardEnabled } from './doubao/thinking
 import { acquireAccountGeneration } from './doubao/generation-queue.js'
 import { getAccountScheduler } from './doubao/request-scheduler.js'
 export { ACCOUNT_GENERATION_QUEUE_LIMIT } from './doubao/generation-queue.js'
-import { buildToolContract, parseToolCalls, validateDeclaredToolCalls, type InboundTool, type EmulatedToolCall, type ToolCallRejectionReason } from './doubao/tools.js'
+import { buildToolContract, methodSignature, parseToolCalls, validateDeclaredToolCalls, type InboundTool, type EmulatedToolCall, type ToolCallRejectionReason } from './doubao/tools.js'
 import { imageRoutingRule, nativeImageModel, nativeImageTool, NATIVE_IMAGE_TOOL, providerImageTool } from './doubao/image-routing.js'
 import { isolatedHostTools, TOOL_ISOLATION_RULE, TOOL_POLICY_VERSION } from './doubao/tool-policy.js'
 import { requiresSubscription } from './model-access.js'
@@ -82,11 +82,11 @@ interface ImageAttachmentService {
   readImageRequest?: (ref: Record<string, unknown>, target: ReturnType<typeof hostImageTarget>, signal?: AbortSignal) => Promise<{ data: Uint8Array; mediaType: string; width?: number; height?: number }>
   readImage?: (ref: Record<string, unknown>, signal?: AbortSignal) => Promise<{ data: Uint8Array }>
 }
+const IMAGE_READ_BATCH_MS = 60_000
 
 // Older hosts may ignore the cancellation signal. Their local reads have no
 // cloud side effects, so a late result need not hold the account lease.
-async function waitForAttachment<T>(read: Promise<T>, signal?: AbortSignal): Promise<T> {
-  if (!signal) return read
+async function waitForAttachment<T>(read: Promise<T>, signal: AbortSignal): Promise<T> {
   let abort!: () => void
   const cancelled = new Promise<never>((_, reject) => {
     abort = () => reject(signal.reason)
@@ -326,8 +326,8 @@ export class DoubaoAdapter extends LlmAdapterBase {
     this.clients.set(signature, client)
     return client
   }
-  private async readInputImage(image: ProjectedImage, model: ModelConfig, signal?: AbortSignal): Promise<WorkInputImage> {
-    signal?.throwIfAborted()
+  private async readInputImage(image: ProjectedImage, model: ModelConfig, signal: AbortSignal): Promise<WorkInputImage> {
+    signal.throwIfAborted()
     const ref = image.block.attachment
     if (!ref || typeof ref !== 'object' || Array.isArray(ref)) throw new DoubaoError('图片附件引用无效，请重新上传图片。', 'INVALID_IMAGE', 422, undefined, true)
     const attachment = ref as Record<string, unknown>
@@ -346,11 +346,11 @@ export class DoubaoAdapter extends LlmAdapterBase {
         data = (await waitForAttachment(service.readImage(attachment, signal), signal)).data; mediaType = attachment.mediaType
       } else throw new Error('Image attachment service unavailable')
     } catch (error) {
-      signal?.throwIfAborted()
+      signal.throwIfAborted()
       if (error instanceof Error && error.name === 'AbortError') throw error
       throw new DoubaoError('图片附件无法读取，请重新上传图片后重试。', 'IMAGE_READ_FAILED', 422, undefined, true)
     }
-    signal?.throwIfAborted()
+    signal.throwIfAborted()
     // A legacy attachment service may ignore the requested byte budget.
     // Validate before reading more attachments or invalidating a saved prefix.
     if (typeof mediaType !== 'string') throw new DoubaoError('图片附件格式无效，请重新上传图片。', 'INVALID_IMAGE', 422, undefined, true)
@@ -552,7 +552,11 @@ export class DoubaoAdapter extends LlmAdapterBase {
       let resolveProject = !startedWithContinuation
       const context = {
         systemHash: semanticHash({ system: options.system ?? '', model: { id: model.id, modelItemKey: model.modelItemKey, mode: model.mode }, toolPolicy: TOOL_POLICY_VERSION }),
-        toolsHash: semanticHash(tools),
+        // Refresh old empty method summaries without replaying unrelated conversations.
+        toolsHash: semanticHash(tools.map(tool => {
+          const signature = methodSignature(tool.function?.parameters)
+          return signature ? { ...tool, signature } : tool
+        })),
         messageHashes: messages.map(message => message.hash),
       }
       const previous = conversation?.context
@@ -569,17 +573,28 @@ export class DoubaoAdapter extends LlmAdapterBase {
         if (incremental && generatedInternally) return []
         const selected = incremental && previous ? messages.slice(previous.messageHashes.length) : messages
         const attachments = selected.flatMap(message => message.images)
+        if (!attachments.length) return []
         // Harness offloads from the whole history, including any proven prefix.
         // An offload changes that prefix and the retry must fit a full replay.
         if (attachments.length > MAX_INPUT_IMAGES) throw new ImageOffloadRequiredError(messages.reduce((count, message) => count + message.images.length, 0) - MAX_INPUT_IMAGES)
-        const result: WorkInputImage[] = []
-        for (const image of attachments) {
-          let read = imageReads.get(image.block)
-          if (!read) { read = this.readInputImage(image, model, options.signal); imageReads.set(image.block, read) }
-          result.push({ ...await read, name: image.name })
-          assertCurrent()
-        }
-        return result
+        // The account lease is already held, but the network deadline has not
+        // started. Bound the entire batch so slow reads cannot multiply the wait.
+        const deadline = new AbortController()
+        const signal = options.signal ? AbortSignal.any([options.signal, deadline.signal]) : deadline.signal
+        const timer = setTimeout(() => deadline.abort(new DoubaoError(
+          '读取本地图片附件超时（60 秒），请减少图片数量或重新上传后重试。', 'IMAGE_READ_TIMEOUT', 504, undefined, true,
+        )), IMAGE_READ_BATCH_MS)
+        timer.unref()
+        try {
+          const result: WorkInputImage[] = []
+          for (const image of attachments) {
+            let read = imageReads.get(image.block)
+            if (!read) { read = this.readInputImage(image, model, signal); imageReads.set(image.block, read) }
+            result.push({ ...await read, name: image.name })
+            assertCurrent()
+          }
+          return result
+        } finally { clearTimeout(timer) }
       }
       let ended = false
       let localCalls: EmulatedToolCall[] = []

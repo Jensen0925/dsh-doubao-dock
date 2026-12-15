@@ -51,7 +51,7 @@ The check-in screenshot shows **20 demo credits** claimed per account without co
 
 Before installing, you need:
 
-- **DeepSeek Harness** with third-party bundle support. The current source has been checked against the host interfaces in `0.2.2-rc.5` and `0.3.0-rc.1`. See the [compatibility notes (Chinese)](docs/DEVELOPMENT.md#环境准备).
+- **DeepSeek Harness** with third-party bundle support. The current source has been checked against the host interfaces in `0.2.2-rc.5`, `0.3.0-rc.1`, and `0.3.0-rc.2`. See the [compatibility notes (Chinese)](docs/DEVELOPMENT.md#环境准备).
 - A Doubao account with access to **Work mode**.
 - **Chrome or Edge on the computer running the plugin**, for sign-in in a separate window and check-in in headless mode.
 
@@ -156,6 +156,8 @@ Choose **保存模型配置 (Save model settings)** to save preferences locally 
 
 A version check protects newer settings from stale drafts. If a save conflicts, check the account and differences before merging local changes or choosing **放弃修改 (Discard changes)** to load the latest configuration. Context budgets and default output lengths are plugin settings. Doubao determines the actual limits.
 
+Under **模型 → 生成超时 (Models → Generation timeouts)**, the default wait for the first content is **180 seconds**. New reasoning, text, or image output resets the **180-second** idle timer. Heartbeats and empty ACKs do not reset it. Each model request has a **30-minute** total limit. A task can make several requests, each with its own timer. Choose **保存超时设置 (Save timeout settings)** to apply changes to future requests across all accounts and models. Active requests keep their existing limits.
+
 **Doubao 2.1 Pro requires a subscription.** It stays disabled on the first catalog sync; enable it after confirming the active Doubao account has a valid subscription. Existing selections are preserved. Catalog visibility and a credit balance do not establish subscription eligibility; Doubao validates access.
 
 **Each test sends a real request and may consume Work allowance.** Save your settings before choosing a test. Account checks and credit refreshes are read-only and send no model conversations.
@@ -170,6 +172,8 @@ Turn on **预设与专项测试 (Presets and focused tests)** above the model li
 | 试生成图片 (Generate a test image) | Runs Seedream separately. A valid image link is required to pass. Up to four previews are shown. Activity logs omit image links. |
 
 A batch checks only enabled text models in sequence. **停止后续测试 (Stop remaining tests)** lets the current request finish. A changed account, login, or settings revision also stops subsequent requests. Tests do not execute local tools. Verify tool handoff in a real task.
+
+To use **Computer Use**, enable the built-in plugin in Harness and choose a model that supports tool calls. The adapter forwards `cua_run_code` or `cua` only when Harness declares it for the current turn. Harness manages application permissions. To analyze screenshots, enable image input on a compatible model. Screenshots are sent to Doubao as part of the conversation.
 
 **Tool isolation:** Doubao receives verified Harness general tools and this adapter's native image capability by default. Other plugin tool names, including WorkBuddy video, CodeBuddy agents, and unknown new tools, stay unavailable. To opt in to an additional tool, list its full name in the Harness plugin configuration `allowedPluginTools`; Harness must also declare that tool in the current request. Prefixes and wildcards do not grant access. The `run_code` tool bus stays disabled by default; enabling it can expose additional Host tools through the bus. `workbuddy_draw_image` and the adapter's private image tool name remain reserved for the native image route.
 

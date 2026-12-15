@@ -59,6 +59,27 @@ test.each(['read', 'bash', 'read_image'])('the Harness %s tool remains callable 
   assert.deepEqual(chunks.at(-1), { type: 'finish', reason: { kind: 'tool-calls' } })
 })
 
+test('Harness desktop programs use the dedicated tool without opening the general tool bus', async () => {
+  const name = 'cua_run_code'
+  const desktop = { name, parameters: {
+    type: 'object', properties: { code: { type: 'string' }, description: { type: 'string' }, timeoutMs: { type: 'number' } },
+    required: ['code', 'description'],
+  } }
+  const args = { code: 'inspect(await cua.getCapabilities())', description: '查看桌面能力' }
+  const f = fixture(async function* (prompt, options) {
+    assert.deepEqual(options.declaredTools?.map(row => row.function?.name), [name])
+    assert.match(prompt, /- cua_run_code .*code: string .*description: string/)
+    yield { text: fence(name, args) }; yield { done: true }
+  })
+  const chunks = await collect(f.adapter.stream({ ...base, tools: [desktop, tool('run_code'), tool('cua_run_code_extra')] }))
+  assert.deepEqual(callsOf(chunks).map(row => [row.name, row.arguments]), [[name, JSON.stringify(args)]])
+
+  for (const tools of [[], [desktop, desktop], [tool('cua')]]) {
+    const missing = fixture(async function* () { yield { toolCalls: [call(name, args)], handoff: true } })
+    assertRejected(await collect(missing.adapter.stream({ ...base, tools })))
+  }
+})
+
 test('explicit plugin access grants exactly the configured and Host-declared name', async () => {
   const f = fixture(async function* (prompt, options) {
     assert.deepEqual(options.declaredTools?.map(row => row.function?.name), ['read', 'codebuddy_ask'])

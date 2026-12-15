@@ -12,6 +12,7 @@ import { ACCOUNT_BACKUP_FORMAT, ACCOUNT_IMPORT_MAX_BYTES, InputError, object, te
 import { DEFAULT_CONTEXT_WINDOW } from './model-context.js'
 import { requiresSubscription } from './model-access.js'
 import { storableModel } from './doubao/protocol.js'
+import { isWorkTimeouts, type WorkTimeouts } from './doubao/work-timeouts.js'
 import { HistoryTransferGate } from './history-transfer.js'
 import type { Account, AccountBackup, AccountRequestStatus, ActivityItem, ActivityMetadata, CheckinCheck, CheckinStatus, Health, ModelConfig, QuotaSummary, SessionIdentity, VerifiedAccountImport } from './types.js'
 export const VERSION='0.8.0'
@@ -63,6 +64,23 @@ type AccountImportResult={index:number;label:string;ok:true}|{index:number;label
 type ProjectBinding={projectId:string;projectName?:string}
 type ProjectPending={accountId:string;session:string;controller:AbortController;waiters:number;promise:Promise<ProjectBinding|undefined>}
 export class HttpError extends Error {constructor(readonly status:number,message:string,readonly code='REQUEST_FAILED'){super(message)}}
+function mergeWorkTimeouts(current:WorkTimeouts,value:Record<string,unknown>):WorkTimeouts{
+  // Explicit full replacements remain available to callers without a settings draft.
+  if(isWorkTimeouts(value))return value
+  const {expected,changes}=value
+  if(Object.keys(value).length!==2||!isWorkTimeouts(expected)||!changes||typeof changes!=='object'||Array.isArray(changes)
+    ||!Object.keys(changes).length||!isWorkTimeouts({...expected,...changes})){
+    throw new InputError('首段响应和空闲超时须为 1–3600 秒的整数，总时限须为 1–240 分钟的整数，且不短于前两项。')
+  }
+  const merged={...current,...changes}
+  const keys=Object.keys(changes) as (keyof WorkTimeouts)[]
+  // Two individually valid edits can also conflict across fields, e.g. a
+  // shorter total deadline and a longer wait for the first response.
+  if(!isWorkTimeouts(merged)||keys.some(key=>current[key]!==expected[key]&&current[key]!==merged[key])){
+    throw new HttpError(409,'其他页面已更新生成超时设置，本次未保存，草稿已保留。请核对最新设置后再保存。','WORK_TIMEOUT_CONFLICT')
+  }
+  return merged
+}
 const BRIDGE_PUBLIC_ERRORS:Record<string,{status:number;message:string}>={
   BRIDGE_DISABLED:{status:409,message:'签名桥已关闭，已停止全部豆包账号请求。请启用签名桥后重试，本轮未发送直连请求。'},
   BRIDGE_UNAVAILABLE:{status:503,message:'豆包签名桥不可用，请打开启用调试端口的官方客户端后重试。本轮未发送直连请求。'},
@@ -80,6 +98,7 @@ export function publicError(error:unknown):{status:number;error:string;code:stri
   if(error instanceof DoubaoError){
     if(error.code==='TEXT_OUTPUT_UNCONFIRMED')return{status:502,error:'测试未收到可用的文本回复。',code:error.code}
     if(error.code==='IMAGE_INPUT_UNCONFIRMED')return{status:502,error:'模型未正确识别样例图片的主体颜色，图片输入能力尚未确认。',code:error.code}
+    if(error.code==='IMAGE_READ_TIMEOUT')return{status:504,error:'读取本地图片附件超时（60 秒），请减少图片数量或重新上传后重试。',code:error.code}
     if(error.code==='IMAGE_OUTPUT_UNCONFIRMED')return{status:502,error:'豆包未返回可用的生成图片，生图测试未通过。',code:error.code}
     if(error.code==='HISTORY_TRANSFER_REQUIRED')return{status:409,error:'跨账号发送历史需要在设置中确认，请确认后手动重试。',code:error.code}
   }
@@ -326,7 +345,9 @@ export class DockService {
   createGenerationClient=(account:Account):DoubaoClient=>this.client(account)
   private client(account:Account):DoubaoClient{
     this.bindScheduler(account)
-    return this.options.createClient?.(account)??new DoubaoClient({...this.options.clientOptions,session:account.session,accountId:account.id,identity:account.identity,generationLifecycle:{
+    return this.options.createClient?.(account)??new DoubaoClient({...this.options.clientOptions,
+      workTimeouts:this.options.clientOptions?.workTimeouts??(()=>this.store.snapshot('workTimeouts').workTimeouts),
+      session:account.session,accountId:account.id,identity:account.identity,generationLifecycle:{
       beforeDispatch:()=>{
         if(this.disposed||!this.sameSession(account))throw new HttpError(409,'账号或插件状态已变化，本轮未派发。','ACCOUNT_CHANGED')
         return this.store.beginRequestIntent(account)
@@ -433,7 +454,7 @@ export class DockService {
     return Object.fromEntries(entries)
   }
   state(){
-    const s=this.store.snapshot('accounts','activeAccountId','autoSwitch','accountPoolIds','modelRevision','activities','quota','autoCheckin')
+    const s=this.store.snapshot('accounts','activeAccountId','autoSwitch','accountPoolIds','modelRevision','workTimeouts','activities','quota','autoCheckin')
     const recovery=this.store.credentialRecovery(),profileId=this.getModelProfileId()
     return{
       ok:true,version:VERSION,provider:'doubao',theme:this.options.theme??'auto',
@@ -444,7 +465,7 @@ export class DockService {
       desktopAccountSwitchSupported:this.desktopAccountSwitchSupported,
       ...(!this.accountSwitchingSupported?{accountSwitchUnsupportedReason:ACCOUNT_SWITCH_UNSUPPORTED_REASON}:{}),
       accountPoolIds:s.accountPoolIds,lastAccountSwitch:this.accountPool.lastSwitch,
-      models:this.store.modelsFor(profileId),modelProfilesSupported:profileId!==null,modelRevision:s.modelRevision,
+      models:this.store.modelsFor(profileId),modelProfilesSupported:profileId!==null,modelRevision:s.modelRevision,workTimeouts:s.workTimeouts,
       activities:s.activities,quotas:s.quota,checkinEnabled:this.checkinEnabled,autoCheckin:s.autoCheckin,
       checkinPlans:this.checkinPlans(s.accounts,s.autoCheckin),historyTransfers:this.historyTransferState(),checkinTimezone:CHECKIN_TIMEZONE,
       configDir:this.store.directory,login:this.login.status(),...(recovery?{credentialRecovery:recovery}:{}),...(this.options.preview?{preview:true}:{}),
@@ -993,6 +1014,10 @@ export class DockService {
           for(const pending of this.checkinPending.values())if(pending.source==='auto')pending.controller.abort()
         }
         this.record('checkin.settings','success',{category:'checkin',source:'manual',detail:value.enabled?'已开启自动签到。':'已关闭自动签到。'});return this.state()
+      }
+      case'/work-timeouts':{
+        this.store.mutate(d=>{d.workTimeouts=mergeWorkTimeouts(d.workTimeouts,value)})
+        return this.state()
       }
       case'/models/save':{
         const models=validateModels(value.models),current=this.store.snapshot('modelRevision','activeAccountId')

@@ -67,7 +67,7 @@ test('indented prose after a valid call keeps its Markdown code indentation', ()
 
 test('an unfinished explicit call is hidden while preceding prose is preserved', () => {
   const parsed = parse(`上段。  \n\n\`\`\`doubao-tool\n${call}`)
-  assert.equal(parsed.text, '上段。  \n\n\n\n工具调用未执行：调用未在本次 DSH 工具列表中，或参数不符合声明。')
+  assert.equal(parsed.text, '上段。  \n\n\n\n工具调用内容不完整，未交给 Harness 执行。')
   assert.deepEqual(parsed.calls, [])
   assert.equal(parsed.rejectedCalls, true)
   assert.ok(!parsed.text.includes('"arguments"'))

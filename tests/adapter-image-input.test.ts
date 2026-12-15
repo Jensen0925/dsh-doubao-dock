@@ -1,4 +1,4 @@
-import { test } from 'vitest'
+import { test, vi } from 'vitest'
 import assert from 'node:assert/strict'
 import { createDoubaoAdapter, type AdapterDeps, type GenerateOptions, type HostChunk } from '../src/adapter.js'
 import { MemoryConversationStore } from '../src/conversations.js'
@@ -329,6 +329,56 @@ test.each(['readImageRequest', 'readImage'] as const)('cancelling a stalled %s r
     assert.equal(failure(await collect(f.adapter.stream({ ...first, messages: [{ role: 'user', content: 'retry' }] }))), undefined)
     assert.equal(f.calls.length, 1)
   } finally { unblock(); await pending }
+})
+
+test.each(['readImageRequest', 'readImage'] as const)('a batch of %s reads has one deadline and cannot strand either lease', async method => {
+  vi.useFakeTimers()
+  let unblock!: () => void
+  const stalled = new Promise<void>(resolve => { unblock = resolve })
+  const signals: AbortSignal[] = []
+  const f = fixture({ attachments: () => ({ [method]: async (...args: unknown[]) => {
+    signals.push(args.at(-1) as AbortSignal)
+    if (signals.length === 1) await new Promise(resolve => setTimeout(resolve, 45_000))
+    else await stalled // Older hosts may ignore cancellation.
+    return { data: new Uint8Array([7]), mediaType: 'image/png' }
+  } }) })
+  try {
+    const pending = collect(f.adapter.stream({ ...first, messages: [{ role: 'user', content: [picture(), picture('second'), picture('third')] }] }))
+    await vi.advanceTimersByTimeAsync(59_999)
+    assert.equal(signals.length, 2)
+    assert.equal(signals[1].aborted, false)
+    await vi.advanceTimersByTimeAsync(1)
+    assert.equal(signals[1].aborted, true)
+    const error = failureDetail(await pending)
+    assert.equal(error?.code, 'IMAGE_READ_TIMEOUT')
+    assert.equal(error?.status, 504)
+    assert.match(error!.message, /本地图片附件超时.*60 秒/)
+    assert.equal(f.calls.length, 0)
+    assert.equal(failure(await collect(f.adapter.stream({ ...first, messages: [{ role: 'user', content: 'retry' }] }))), undefined)
+    unblock()
+    await vi.advanceTimersByTimeAsync(0)
+    assert.equal(f.calls.length, 1)
+    assert.equal(signals.length, 2)
+    assert.equal(vi.getTimerCount(), 0)
+  } finally { unblock(); vi.useRealTimers() }
+})
+
+test('cancellation before the attachment deadline wins and clears the timer', async () => {
+  vi.useFakeTimers()
+  try {
+    const controller = new AbortController()
+    const f = fixture({ attachments: () => ({ readImageRequest: async (_ref: unknown, _target: unknown, signal: AbortSignal) =>
+      new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('interrupted')), { once: true })),
+    }) })
+    const pending = collect(f.adapter.stream({ ...first, signal: controller.signal }))
+    await vi.advanceTimersByTimeAsync(59_999)
+    controller.abort()
+    assert.equal(failure(await pending), 'ABORTED')
+    assert.equal(f.calls.length, 0)
+    assert.equal(vi.getTimerCount(), 0)
+    assert.equal(failure(await collect(fixture().adapter.stream(first))), undefined)
+    assert.equal(vi.getTimerCount(), 0)
+  } finally { vi.useRealTimers() }
 })
 
 test.each(['attachment', 'project'] as const)('account removal during %s loading stops the pending generation', async phase => {

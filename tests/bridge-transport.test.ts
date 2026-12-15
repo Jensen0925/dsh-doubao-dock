@@ -247,7 +247,7 @@ test.each([{ delay: 16_000, callerOwned: false }, { delay: 40_000, callerOwned: 
   } finally { vi.useRealTimers() }
 })
 
-test('the client owns a slow generation deadline beyond both old 180-second and 200-second bridge limits', async () => {
+test('the bridge respects a custom first-response deadline beyond five minutes', async () => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   try {
     const started = deferred<void>()
@@ -261,17 +261,20 @@ test('the client owns a slow generation deadline beyond both old 180-second and 
       } }))
     })
     const model: ModelConfig = { id: 'slow', modelItemKey: 'slow', name: 'Slow', enabled: true, mode: 'work', source: 'manual', contextWindow: 128000, maxTokens: 8192, images: false, reasoning: false, tools: false, thinking: 'disabled' }
-    const client = new DoubaoClient({ session: { cookie: 'sessionid=offline', userAgent: 'Offline', query: { aid: 'app', device_id: 'device' }, capturedAt: '2026-12-07' }, identity: { userId: 'offline-user' } })
+    const client = new DoubaoClient({
+      session: { cookie: 'sessionid=offline', userAgent: 'Offline', query: { aid: 'app', device_id: 'device' }, capturedAt: '2026-12-07' },
+      identity: { userId: 'offline-user' }, workTimeouts: { firstResponseSeconds: 360, idleSeconds: 180, totalMinutes: 30 },
+    })
     let settled = false
     const completed = (async () => { for await (const _event of client.streamWorkChat('slow', { model, requestMode: 'chat' })) { /* Drain. */ } })()
     void completed.then(() => { settled = true }, () => { settled = true })
-    const failed = assert.rejects(completed, error => error instanceof WorkTimeoutError && error.phase === 'first-response')
+    const failed = assert.rejects(completed, error => error instanceof WorkTimeoutError && error.phase === 'first-response' && error.timeoutKind === 'first-response')
     void failed.catch(() => {})
     await started.promise
-    await vi.advanceTimersByTimeAsync(200_001)
+    await vi.advanceTimersByTimeAsync(359_999)
     assert.equal(settled, false)
     assert.equal(pageSignal?.aborted, false)
-    await vi.advanceTimersByTimeAsync(99_999)
+    await vi.advanceTimersByTimeAsync(1)
     await failed
     assert.equal(pageSignal?.aborted, true)
   } finally { vi.useRealTimers() }

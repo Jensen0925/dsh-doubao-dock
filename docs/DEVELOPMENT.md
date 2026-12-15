@@ -14,9 +14,11 @@ pnpm install --frozen-lockfile
 pnpm check
 ```
 
-已核对 DeepSeek Harness `0.2.2-rc.5` 和 `0.3.0-rc.1` 的宿主接口。插件的可选 `@deepseek-ai/dsh-llm` peer 范围见 `package.json`。运行 [Harness `0.3.0-rc.1` CLI](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.1) 需要 Node.js `^24.22.3 || >=26.13.1`，单独构建和测试插件仍可使用上述 Node.js 22 版本。
+已核对 DeepSeek Harness `0.2.2-rc.5`、`0.3.0-rc.1` 和 `0.3.0-rc.2` 的宿主接口。插件的可选 `@deepseek-ai/dsh-llm` peer 范围见 `package.json`。运行 [Harness `0.3.0-rc.2` CLI](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.2) 需要 Node.js `^24.22.3 || >=26.13.1`，单独构建和测试插件仍可使用上述 Node.js 22 版本。
 
 图片请求同时提供旧版的 `maxBytes` 和新版的 `maxImageBytes`、`imageTargetBytes`。三者沿用同一份单图预算，最多 20 MiB。上传时优先使用宿主编码后返回的宽高，缺省时沿用附件原始尺寸。
+
+`tests/harness-cua.test.ts` 使用 `0.3.0-rc.2` 的精简工具声明，覆盖 `cua` 的方法分支和递归 JSON 参数。`tests/adapter-tool-isolation.test.ts` 检查 `cua_run_code` 的交接和隔离。两组测试都不会执行桌面操作。
 
 ## 本地预览
 
@@ -48,7 +50,7 @@ pnpm test tests/service.test.ts       # 只运行指定测试文件
 pnpm bench
 ```
 
-原始样本、运行环境与源码哈希保存在 `test-results/performance/`。基准需要 Git 对象 `dc0edcb`；浅克隆先运行 `git fetch origin dc0edcbb66d19dcbc8d3f404c915e473ae40f231`。普通测试使用独立的旧解析器快照，不需要历史对象。测试不设置机器相关的耗时门槛。压测结果只代表具体本地操作，不能推算真实模型生成速度。此次审查结果与剩余架构限制见[工程审查记录](AUDIT-2026-12-04.md)。
+原始样本、运行环境与源码哈希保存在 `test-results/performance/`。基准需要 Git 对象 `dc0edcb`；浅克隆先运行 `git fetch origin dc0edcbb66d19dcbc8d3f404c915e473ae40f231`。普通测试使用独立的旧解析器快照，不需要历史对象。测试不设置机器相关的耗时门槛。压测结果只代表具体本地操作，不能推算真实模型生成速度。
 
 浏览器交互检查使用 Chrome 和模拟数据：
 
@@ -68,8 +70,6 @@ pnpm screenshots:market    # 市场展示图、账号池、签到结果及暗色
 截图来自当前 `client.js` 和演示账号。截图脚本等待打开设置后的自动检查完成，再实际操作账号池、模型筛选与测试，以及一键签到；演示签到每账号领取 20 积分，不会访问真实上游。更新后逐张检查内容与可读性，核对中英文 README 引用及 `screenshots.json` 中的四张市场展示图；文本隐私扫描不会识别图片中的真实账号或登录凭据。
 
 离线测试和模拟 UI 检查不能代替真实账号、所有模型或所有平台的兼容性验证。更详细的协议与隔离说明见[实现说明](IMPLEMENTATION.md)。
-
-最近一轮的修复证据与验证边界见[2026-12-07 工程打磨记录](AUDIT-2026-12-07.md)。
 
 ## 本地打包
 
@@ -101,6 +101,6 @@ pnpm pack
 
 ## CI 与发行
 
-分支推送和 Pull Request 会在 Node.js 22/24 上运行 `pnpm check`、打包和归档检查，另有 Chrome UI 检查与 Harness 插件安装检查。安装检查使用 `bowenliang123/dsh-plugin-checker`，分别在 Harness `0.2.2-rc.5` 和 `0.3.0-rc.1` 上运行。检查通过的 `.tgz` 与 `SHA256SUMS` 保存为工作流产物。
+分支推送和 Pull Request 会在 Node.js 22/24 上运行 `pnpm check`、打包和归档检查，另有 Chrome UI 检查与 Harness 插件安装检查。安装检查使用 `bowenliang123/dsh-plugin-checker`，分别在 Harness `0.2.2-rc.5`、`0.3.0-rc.1` 和 `0.3.0-rc.2` 上运行。检查通过的 `.tgz` 与 `SHA256SUMS` 保存为工作流产物。
 
 普通提交不升级版本，也不发布 npm。正式发行由维护者显式准备版本、推送匹配标签，工作流通过 npm Trusted Publishing（OIDC）发布；npm 发布成功后再重钉插件索引。维护者步骤以[发布与插件索引](../RELEASE.md)为准。

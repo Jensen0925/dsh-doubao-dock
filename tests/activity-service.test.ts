@@ -266,6 +266,26 @@ test('request error activity retains the executing account after a manual switch
   assertNoCredentials(store.snapshot().activities)
 })
 
+test('local image read timeouts retain their safe diagnosis after activity reload', t => {
+  const { store, service } = setup(t)
+  const { primary } = addAccounts(store)
+  const error = new DoubaoError(`/private/PRIVATE_ATTACHMENT.png ${session.cookie}`, 'IMAGE_READ_TIMEOUT', 504, undefined, true)
+  const safe = publicError(error)
+  assert.deepEqual(safe, {
+    status: 504, code: 'IMAGE_READ_TIMEOUT',
+    error: '读取本地图片附件超时（60 秒），请减少图片数量或重新上传后重试。',
+  })
+  service.recordRequestError(error, store.account(primary.id))
+  const recorded = findActivity(store, 'models.request', row => row.accountId === primary.id)
+  const reloaded = findActivity(new DockStore(store.directory), 'models.request', row => row.id === recorded.id)
+  for (const row of [recorded, reloaded]) {
+    assert.equal(row.errorCode, safe.code)
+    assert.equal(row.detail, safe.error)
+    assertNoCredentials(row)
+    assert.doesNotMatch(JSON.stringify(row), /PRIVATE_ATTACHMENT/)
+  }
+})
+
 test.for([
   [DOUBAO_PROMPT_MAX_BYTES + 1, 710020202, 502, 'CONTEXT_WINDOW_EXCEEDED'],
   [DOUBAO_PROMPT_MAX_BYTES, 710020202, 502, 'INVALID_REQUEST'],

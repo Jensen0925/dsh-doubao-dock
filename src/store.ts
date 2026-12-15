@@ -5,6 +5,7 @@ import { isDeepStrictEqual } from 'node:util'
 import { createHash,randomUUID } from 'node:crypto'
 import type { DockState, Account, PublicAccount, DoubaoSessionSecret, SessionIdentity, Health, QuotaSummary, CheckinStatus, CheckinCheck, VerifiedAccountImport, Activity, ActivityMetadata, ActivityItem, RequestBarrier, GenerationIntent } from './types.js'
 import { text,validateSession,validateModels,object,InputError } from './validation.js'
+import { DEFAULT_WORK_TIMEOUTS, isWorkTimeouts } from './doubao/work-timeouts.js'
 import { sealSecret,unsealSecret } from './sealed-store.js'
 import { AtomicReplaceCommittedError, atomicReplaceUtf8File, readBoundedUtf8File } from './file-io.js'
 export function configDirectory(env:NodeJS.ProcessEnv=process.env):string{return env.DOUBAO_DOCK_HOME||join(env.APPDATA||env.XDG_CONFIG_HOME||join(homedir(),'.config'),'dsh-doubao-dock')}
@@ -50,7 +51,7 @@ function readModelProfiles(value:unknown,ids:Set<string>,recovery:RecoveryAccoun
   if(entries.some(([id])=>!owners.has(id)))throw new InputError('账号模型配置无效')
   return Object.fromEntries(entries.map(([id,models])=>[id,validateModels(models)]))
 }
-function empty():DockState{return{version:2,accounts:[],activeAccountId:null,autoSwitch:false,accountPoolIds:[],models:[],modelRevision:0,requestBarriers:{},requestIntents:{},activities:[],health:{},quota:{},autoCheckin:false,checkins:{},checkinChecks:{}}}
+function empty():DockState{return{version:2,accounts:[],activeAccountId:null,autoSwitch:false,accountPoolIds:[],models:[],modelRevision:0,workTimeouts:{...DEFAULT_WORK_TIMEOUTS},requestBarriers:{},requestIntents:{},activities:[],health:{},quota:{},autoCheckin:false,checkins:{},checkinChecks:{}}}
 export function requestBarrierKey(account:Pick<Account,'id'|'identity'>):string{return createHash('sha256').update(JSON.stringify(account.identity?.userId?['user',account.identity.userId]:['account',account.id])).digest('hex')}
 export class RequestIntentPendingError extends Error {
   readonly code='GENERATION_UNCONFIRMED'
@@ -94,6 +95,7 @@ export class DockStore {
           if(profiles)this.data.modelProfiles=profiles
         }
         if(raw.modelRevision!==undefined){if(!Number.isSafeInteger(raw.modelRevision)||Number(raw.modelRevision)<0)throw Error();this.data.modelRevision=Number(raw.modelRevision)}
+        if(isWorkTimeouts(raw.workTimeouts))this.data.workTimeouts=raw.workTimeouts
         if(raw.requestBarriers!==undefined)this.data.requestBarriers=readRequestBarriers(raw.requestBarriers)
         if(raw.requestIntents!==undefined)this.data.requestIntents=readRequestIntents(raw.requestIntents)
         this.data.accountPoolIds=Array.isArray(raw.accountPoolIds)?[...new Set(raw.accountPoolIds.filter((id):id is string=>typeof id==='string'&&accounts.some(account=>account.id===id)))]:[]
@@ -172,6 +174,7 @@ export class DockStore {
     // Publish an isolated snapshot so later changes cannot bypass persistence.
     const committed=structuredClone(draft)
     if(committed.version!==2)throw new InputError('配置版本无效')
+    if(!isWorkTimeouts(committed.workTimeouts))throw new InputError('生成超时设置无效')
     if(!Array.isArray(committed.accounts)||committed.accounts.length>50)throw new InputError('最多保存 50 个账号')
     const ids=new Set<string>()
     committed.accounts=Array.from(committed.accounts,account=>{
@@ -288,7 +291,12 @@ function clearUnsubmittedCredentialFailure(state:DockState,id:string):void{
   if(checkin?.status==='error'&&['SESSION_EXPIRED','IDENTITY_INCOMPLETE','IDENTITY_UNCONFIRMED'].includes(checkin.code??''))delete state.checkins[id]
 }
 function sessionHash(session:DoubaoSessionSecret):string{return createHash('sha256').update(JSON.stringify(session)).digest('base64url')}
-function logicalStateBytes(state:DockState,recovery:RecoveryAccount[]):number{return Buffer.byteLength(JSON.stringify({...state,...(recovery.length?{credentialRecovery:{version:1,accounts:recovery}}:{})},null,2)+'\n','utf8')}
+function logicalStateBytes(state:DockState,recovery:RecoveryAccount[]):number{
+  // Leave the full legacy budget available. The three bounded timeout numbers
+  // are validated separately and still count toward the encoded file limit.
+  const {workTimeouts:_timeouts,...legacy}=state
+  return Buffer.byteLength(JSON.stringify({...legacy,...(recovery.length?{credentialRecovery:{version:1,accounts:recovery}}:{})},null,2)+'\n','utf8')
+}
 function readAccountMetadata(a:Record<string,unknown>):Omit<Account,'session'>{
   if(typeof a.source!=='string'||!['browser','manual','local'].includes(a.source))throw new InputError('账号来源无效')
   return{id:text(a.id,'账号ID'),label:text(a.label,'账号名称',80),source:a.source as Account['source'],createdAt:text(a.createdAt,'创建时间'),identity:readIdentity(a.identity)}

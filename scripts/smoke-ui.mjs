@@ -840,6 +840,31 @@ try{
  firstModelView.on('pageerror',error=>errors.push(error.message));secondModelView.on('pageerror',error=>errors.push(error.message))
  try{
   for(const view of [firstModelView,secondModelView]){await view.goto(url);await view.getByRole('tab',{name:/^模型/}).click();await view.getByRole('checkbox',{name:`启用 ${savedTarget.name}`,exact:true}).waitFor()}
+  const saveTimeouts=async(view,status=200)=>{
+   const response=view.waitForResponse(res=>res.url().endsWith('/work-timeouts'))
+   await view.getByRole('button',{name:'保存超时设置'}).click()
+   assert.equal((await response).status(),status)
+   if(status===200)await view.getByText('生成超时设置已保存，对所有模型的新请求生效。',{exact:true}).waitFor()
+  }
+  for(const view of [firstModelView,secondModelView])await view.locator('.dbd-work-timeouts summary').click()
+  await firstModelView.getByLabel('首段等待（秒）').fill('270')
+  await secondModelView.getByLabel('空闲超时（秒）').fill('210')
+  await saveTimeouts(firstModelView)
+  await saveTimeouts(secondModelView)
+  assert.equal(await secondModelView.getByLabel('首段等待（秒）').inputValue(),'270')
+  await firstModelView.getByLabel('单次总时限（分钟）').fill('45')
+  await secondModelView.getByLabel('单次总时限（分钟）').fill('60')
+  await saveTimeouts(firstModelView)
+  assert.equal(await firstModelView.getByLabel('空闲超时（秒）').inputValue(),'210')
+  await saveTimeouts(secondModelView,409)
+  await secondModelView.getByRole('button',{name:'采用最新值'}).click()
+  assert.equal(await secondModelView.getByLabel('单次总时限（分钟）').inputValue(),'45')
+  await secondModelView.getByRole('button',{name:'恢复默认值'}).click()
+  await saveTimeouts(secondModelView)
+  const reset=await page.request.get(url+'/plugins/dsh-doubao-dock/state').then(response=>response.json())
+  assert.deepEqual(reset.workTimeouts,savedModels.workTimeouts)
+  assert.equal(reset.modelRevision,savedModels.modelRevision)
+  checks.push('two settings views merge independent timeouts and resolve a conflicting value without changing the model revision')
   const secondContext=secondModelView.getByRole('combobox',{name:`上下文长度 — ${savedTarget.name}`,exact:true})
   const changedContext=savedTarget.contextWindow===256000?'512000':'256000'
   await firstModelView.getByRole('checkbox',{name:`启用 ${savedTarget.name}`,exact:true}).setChecked(false)

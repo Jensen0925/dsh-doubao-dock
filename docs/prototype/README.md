@@ -22,11 +22,12 @@
 - 初始 7 条活动是合成历史示例，新增操作继续生成演示记录。清空后刷新保持为空，「重置演示」或重新加载恢复初始示例；现有自动签到开关仍采用离线模拟。
 - 输入框积分入口按钮已去除外边框，点击可查看账号积分浮层。
 - [浅色桌面活动记录](qa/reference-activities-light-1280.png)
+- [仅看异常的活动记录](qa/reference-activities-errors-light-1280.png)
 - [签到明细展开](qa/reference-activities-detail-light-1280.png)
 - [深色活动记录](qa/reference-activities-dark-960.png)
 - [手机活动记录](qa/reference-activities-light-390.png)
 - [无边框积分入口](qa/reference-composer-borderless-1280.png)
-
+- [账号积分浮层](qa/reference-credit-popover-1280.png)
 - [自动签到默认关闭的浅色桌面账号页](qa/auto-checkin-accounts-default-light-1280.png)
 - [自动签到开启后的浅色桌面账号页](qa/auto-checkin-accounts-light-1280.png)
 - [自动签到开启后的深色手机账号页](qa/auto-checkin-accounts-dark-390.png)
@@ -42,11 +43,10 @@
 docs/prototype/
 ├── plugin-settings.html   # 直接打开的原型入口
 ├── README.md              # 查看方式与范围说明
-├── IMPLEMENTATION.md      # 实现状态与验证记录
-└── qa/                    # 代表性的最终截图
+└── qa/                    # 原型预览截图
 ```
 
-具体范围与检查结果见 [实现与验证记录](IMPLEMENTATION.md)。`qa/` 中的文件名包含页面、主题、视口宽度和场景。整个原型目录通过 `package.json` 的 `files` 排除规则保持不进入 npm 发布包。
+`qa/` 中的文件名包含页面、主题、视口宽度和场景。`package.json` 的 `files` 规则将整个原型目录排除在 npm 发布包之外。
 
 登录中、已取消和失败状态的提示统一紧跟底部「添加账号」操作区，避免账号列表较长时需要返回顶部处理登录。
 
@@ -66,6 +66,4 @@ docs/prototype/
 node scripts/smoke-prototype.mjs
 ```
 
-该脚本仅检查离线模拟交互、布局与网络隔离，并生成自动签到代表截图；本轮执行结果见[实现与验证记录](IMPLEMENTATION.md)，不能以旧验证记录代替新检查。
-
-验证记录及截图仅说明对应版本和场景，后续改动需重新检查，不能直接沿用为新版本通过结论。
+该脚本检查离线模拟交互、布局与网络隔离，并生成自动签到截图。修改原型后需重新运行检查。

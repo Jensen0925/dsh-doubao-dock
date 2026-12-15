@@ -1360,6 +1360,171 @@ function modelSaveStatus(app) {
   return status
 }
 
+const timeoutDefaults = { firstResponseSeconds: 180, idleSeconds: 180, totalMinutes: 30 }
+function timeoutField(app, label) {
+  const field = app.find(node => node.type === 'input' && node.props['aria-label'] === label)
+  assert.equal(field?.props.type, 'number')
+  return field.props
+}
+async function editTimeout(app, label, value) {
+  timeoutField(app, label).onChange({ target: { value } })
+  await app.flush()
+}
+function timeoutBackend(state) {
+  return (path, options) => {
+    assert.equal(path, '/work-timeouts')
+    assert.equal(options.method, 'POST')
+    const { expected, changes } = JSON.parse(options.body)
+    if (Object.keys(changes).some(key => expected[key] !== state.workTimeouts[key] && changes[key] !== state.workTimeouts[key])) {
+      return Response.json({ ok: false, error: '本次未保存，草稿已保留。', code: 'WORK_TIMEOUT_CONFLICT' }, { status: 409 })
+    }
+    Object.assign(state.workTimeouts, changes)
+    return structuredClone(state)
+  }
+}
+
+test('two settings windows merge independent timeout edits and keep both values on screen', async () => {
+  const state = { ...workState(), workTimeouts: { ...timeoutDefaults } }
+  const backend = timeoutBackend(state)
+  const first = modelPageHarness(state, backend), second = modelPageHarness(state, backend)
+  onTestFinished(() => { first.unmount(); second.unmount() })
+  for (const app of [first, second]) { await app.flush(); await app.clickTab('模型') }
+  await editTimeout(first, '首段等待（秒）', '270')
+  await editTimeout(second, '空闲超时（秒）', '210')
+  for (const app of [first, second]) { await app.button('保存超时设置').props.onClick(); await app.flush() }
+  assert.deepEqual(JSON.parse(second.requests.at(-1).options.body), { expected: timeoutDefaults, changes: { idleSeconds: 210 } })
+  assert.deepEqual(state.workTimeouts, { firstResponseSeconds: 270, idleSeconds: 210, totalMinutes: 30 })
+  assert.equal(timeoutField(second, '首段等待（秒）').value, 270)
+  assert.equal(timeoutField(second, '空闲超时（秒）').value, 210)
+  assert.equal(second.button('保存超时设置').props.disabled, true)
+  assert.match(second.text, /生成超时设置已保存/)
+  await editTimeout(second, '空闲超时（秒）', '220')
+  assert.doesNotMatch(second.text, /生成超时设置已保存/)
+  assert.equal(second.button('保存超时设置').props.disabled, false)
+})
+
+test('a conflicting timeout POST refreshes once and keeps unrelated draft fields when adopting the latest value', async () => {
+  const state = { ...workState(), workTimeouts: { ...timeoutDefaults } }
+  const app = modelPageHarness(state, timeoutBackend(state))
+  onTestFinished(() => app.unmount())
+  await app.flush(); await app.clickTab('模型')
+  await editTimeout(app, '首段等待（秒）', '270')
+  await editTimeout(app, '空闲超时（秒）', '210')
+  state.workTimeouts.firstResponseSeconds = 300
+  await app.button('保存超时设置').props.onClick(); await app.flush()
+  assert.match(app.text, /本次未保存，草稿已保留/)
+  assert.match(app.text, /首段等待（秒）为 300/)
+  assert.equal(timeoutField(app, '首段等待（秒）').value, '270')
+  assert.equal(app.button('保存超时设置').props.disabled, true)
+  await app.button('保存超时设置').props.onClick()
+  assert.deepEqual(app.requests.map(r => r.path), ['/state', '/work-timeouts', '/state'])
+  app.button('采用最新值').props.onClick(); await app.flush()
+  assert.doesNotMatch(app.text, /本次未保存，草稿已保留/)
+  assert.equal(timeoutField(app, '首段等待（秒）').value, 300)
+  assert.equal(timeoutField(app, '空闲超时（秒）').value, '210')
+  await app.button('保存超时设置').props.onClick(); await app.flush()
+  assert.deepEqual(state.workTimeouts, { firstResponseSeconds: 300, idleSeconds: 210, totalMinutes: 30 })
+})
+
+test('typing the latest timeout resolves a conflict and subsequent edits preserve unrelated feedback', async () => {
+  const state = { ...workState(), workTimeouts: { ...timeoutDefaults }, models: [{ ...model }] }
+  const app = modelPageHarness(state, timeoutBackend(state))
+  onTestFinished(() => app.unmount())
+  await app.flush(); await app.clickTab('模型')
+  await editTimeout(app, '空闲超时（秒）', '210')
+  state.workTimeouts.idleSeconds = 230
+  await app.button('保存超时设置').props.onClick(); await app.flush()
+  assert.match(app.text, /本次未保存，草稿已保留/)
+  await editTimeout(app, '空闲超时（秒）', '230')
+  assert.doesNotMatch(app.text, /本次未保存，草稿已保留|采用最新值|有未保存的修改/)
+  assert.equal(app.button('保存超时设置').props.disabled, true)
+
+  app.find(node => node.props?.['aria-label'] === '启用 Example').props.onChange({ target: { checked: false } })
+  await app.flush()
+  app.button('放弃修改').props.onClick(); await app.flush()
+  assert.match(app.text, /未保存的模型修改已放弃/)
+  await editTimeout(app, '空闲超时（秒）', '240')
+  app.button('恢复默认值').props.onClick(); await app.flush()
+  assert.match(app.text, /未保存的模型修改已放弃/)
+})
+
+test('a timeout response missing the submitted change cannot confirm the save or discard the draft', async () => {
+  const state = { ...workState(), workTimeouts: { ...timeoutDefaults } }
+  const app = modelPageHarness(state, () => structuredClone(state))
+  onTestFinished(() => app.unmount())
+  await app.flush(); await app.clickTab('模型')
+  await editTimeout(app, '空闲超时（秒）', '210')
+  await app.button('保存超时设置').props.onClick(); await app.flush()
+  assert.match(app.text, /未能确认生成超时设置/)
+  assert.doesNotMatch(app.text, /操作已完成|生成超时设置已保存/)
+  assert.equal(timeoutField(app, '空闲超时（秒）').value, '210')
+  assert.equal(app.button('保存超时设置').props.disabled, false)
+})
+
+test('generation timeout edits survive background refresh and save independently from model drafts', async () => {
+  const state = { ...workState(), workTimeouts: { ...timeoutDefaults }, modelRevision: 1, models: [{ ...model }] }
+  const app = modelPageHarness(state, timeoutBackend(state))
+  onTestFinished(() => app.unmount())
+  await app.flush(); await app.clickTab('模型')
+  assert.ok(app.find(node => node.type === 'details' && app.textOf(node).startsWith('生成超时')))
+  assert.match(app.text, /新请求生效.*思考内容、正文或图片/)
+  assert.equal(app.button('保存超时设置').props.disabled, true)
+  app.find(node => node.props?.['aria-label'] === '启用 Example').props.onChange({ target: { checked: false } })
+  await editTimeout(app, '空闲超时（秒）', '210')
+  await app.clickTab('账号')
+  state.workTimeouts = { firstResponseSeconds: 90, idleSeconds: 120, totalMinutes: 45 }
+  await [...app.timers.values()].find(timer => timer.ms === 60_000).fn()
+  await app.flush(); await app.clickTab('模型')
+  assert.equal(timeoutField(app, '首段等待（秒）').value, 90)
+  assert.equal(timeoutField(app, '空闲超时（秒）').value, '210')
+  assert.equal(timeoutField(app, '单次总时限（分钟）').value, 45)
+  assert.match(app.text, /空闲超时（秒）为 120/)
+  assert.equal(app.button('保存超时设置').props.disabled, true)
+  app.button('保留本地值').props.onClick(); await app.flush()
+  assert.equal(app.button('保存超时设置').props.disabled, false)
+  await app.button('保存超时设置').props.onClick(); await app.flush()
+  assert.deepEqual(state.workTimeouts, { firstResponseSeconds: 90, idleSeconds: 210, totalMinutes: 45 })
+  assert.match(app.text, /生成超时设置已保存/)
+  assert.equal(app.button('保存超时设置').props.disabled, true)
+  assert.equal(app.find(node => node.props?.['aria-label'] === '启用 Example').props.checked, false)
+  assert.equal(app.button('保存模型配置').props.disabled, false)
+  assert.equal(state.models[0].enabled, true)
+  app.button('恢复默认值').props.onClick(); await app.flush()
+  assert.doesNotMatch(app.text, /生成超时设置已保存/)
+  assert.equal(app.requests.filter(r => r.options.method === 'POST').length, 1)
+  await app.button('保存超时设置').props.onClick(); await app.flush()
+  assert.deepEqual(state.workTimeouts, timeoutDefaults)
+  assert.equal(app.button('恢复默认值').props.disabled, true)
+  assert.deepEqual(app.requests.map(r => r.path), ['/state', '/state', '/work-timeouts', '/work-timeouts'])
+})
+
+test('generation timeouts reject invalid edits and preserve input on failed save', async () => {
+  const state = { ...workState(), workTimeouts: { ...timeoutDefaults } }
+  const app = modelPageHarness(state, () => Response.json({ ok: false, error: '无法写入超时设置' }, { status: 500 }))
+  onTestFinished(() => app.unmount())
+  await app.flush(); await app.clickTab('模型')
+  for (const [label, invalid, message] of [
+    ['首段等待（秒）', '0', /1–3600/], ['空闲超时（秒）', '3601', /1–3600/],
+    ['单次总时限（分钟）', '241', /1–240/], ['首段等待（秒）', '1.5', /整数/],
+    ['空闲超时（秒）', '', /整数/], ['单次总时限（分钟）', '2', /不能短于/],
+  ]) {
+    await editTimeout(app, label, invalid)
+    assert.match(app.textOf(app.find(node => node.props?.role === 'alert')), message)
+    assert.equal(app.button('保存超时设置').props.disabled, true)
+    await app.button('保存超时设置').props.onClick()
+    app.button('恢复默认值').props.onClick(); await app.flush()
+  }
+  assert.equal(app.requests.length, 1)
+  await editTimeout(app, '单次总时限（分钟）', '3')
+  assert.equal(app.button('保存超时设置').props.disabled, false)
+  await app.button('保存超时设置').props.onClick(); await app.flush()
+  assert.match(app.text, /无法写入超时设置/)
+  assert.equal(timeoutField(app, '单次总时限（分钟）').value, '3')
+  assert.equal(app.button('保存超时设置').props.disabled, false)
+  await editTimeout(app, '单次总时限（分钟）', '4')
+  assert.doesNotMatch(app.text, /无法写入超时设置/)
+})
+
 test('two model views preserve a conflicting draft and require a fresh revision before saving again', async () => {
   const state = { ...workState(), modelRevision: 12, models: [{ ...model }] }
   const backend = (path, options) => {

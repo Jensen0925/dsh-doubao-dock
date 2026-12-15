@@ -1,3 +1,5 @@
+import type { WorkTimeouts } from './doubao/work-timeouts.js'
+
 /** Authentication belongs to the user's Doubao Work account, never Ark API keys. */
 export interface DoubaoSessionSecret {
   cookie: string
@@ -127,6 +129,7 @@ export interface DockState {
   modelProfiles?: Record<string, ModelConfig[]>
   /** Compare-and-set version of catalog and user model preferences. */
   modelRevision: number
+  workTimeouts: WorkTimeouts
   /** Stable, hashed owner keys survive removing/re-adding a local account. */
   requestBarriers: Record<string, RequestBarrier>
   /** Persisted before network dispatch; unfinished entries require reconciliation. */
