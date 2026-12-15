@@ -15,7 +15,7 @@ import { storableModel } from './doubao/protocol.js'
 import { isWorkTimeouts, type WorkTimeouts } from './doubao/work-timeouts.js'
 import { HistoryTransferGate } from './history-transfer.js'
 import type { Account, AccountBackup, AccountRequestStatus, ActivityItem, ActivityMetadata, CheckinCheck, CheckinStatus, Health, ModelConfig, QuotaSummary, SessionIdentity, VerifiedAccountImport } from './types.js'
-export const VERSION='0.8.0'
+export const VERSION='0.9.0'
 export const ROUTE_PREFIX='/plugins/dsh-doubao-dock'
 export const CHECKIN_TIMEZONE='Asia/Shanghai'
 export const ACCOUNT_CHECK_INTERVAL_MS=24*60*60*1000
