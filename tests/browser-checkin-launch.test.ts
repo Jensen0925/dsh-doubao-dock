@@ -75,7 +75,9 @@ afterEach(() => vi.unstubAllGlobals())
 function expectOwnedCleanup() {
   expect(native.rmSync).toHaveBeenCalledExactlyOnceWith(profile, { recursive: true, force: true })
   if (process.platform === 'win32') {
-    expect(native.execFile).toHaveBeenCalledExactlyOnceWith('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, expect.any(Function))
+    expect(native.execFile).toHaveBeenCalledTimes(2)
+    expect(native.execFile).toHaveBeenNthCalledWith(1, 'taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, expect.any(Function))
+    expect(native.execFile).toHaveBeenNthCalledWith(2, 'powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', expect.stringContaining(profile)], { windowsHide: true, timeout: 8000 }, expect.any(Function))
   } else {
     expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM')
     expect(native.execFile).not.toHaveBeenCalled()
@@ -164,4 +166,31 @@ test('cancelling startup while waiting for its CDP port cleans the owned resourc
   await assert.rejects(pending, error => error instanceof Error && error.name === 'AbortError')
   expectOwnedCleanup()
   assert.equal(sockets.length, 0)
+})
+
+test('a launcher exit whose browser is still writing its port file does not fail startup', async () => {
+  native.readFileSync.mockImplementationOnce(() => { throw new Error('DevToolsActivePort not written yet') })
+  native.readFileSync.mockReturnValue('49223\n/devtools/browser/fixture-checkin-browser\n')
+  const pending = launchCheckinBrowser({ directory, signal: new AbortController().signal })
+  child.exitCode = 0; child.emit('exit', 0, null)
+  const browser = await pending
+  try {
+    assert.equal(browser.isClosed(), false, 'the handed-off browser still serves CDP after its launcher exited')
+    assert.equal(calls.some(frame => frame.method === 'Target.attachToTarget'), true)
+  } finally { await browser.close() }
+  expect(native.rmSync).toHaveBeenCalledExactlyOnceWith(profile, { recursive: true, force: true })
+  if (process.platform === 'win32') {
+    // The launcher pid is already gone, so there is no taskkill; only the profile-based pass runs.
+    expect(native.execFile).toHaveBeenCalledExactlyOnceWith('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', expect.stringContaining(profile)], { windowsHide: true, timeout: 8000 }, expect.any(Function))
+  }
+  assert.equal(browser.isClosed(), true)
+})
+
+test('isClosed follows the CDP socket, not the launcher exit, and a spawn error still fails startup', async () => {
+  native.readFileSync.mockImplementation(() => { throw new Error('fixture port not ready') })
+  const controller = new AbortController()
+  const pending = launchCheckinBrowser({ directory, signal: controller.signal })
+  child.emit('error', new Error('fixture spawn error'))
+  await assert.rejects(pending, errorCode('BROWSER_START_FAILED'))
+  expect(native.rmSync).toHaveBeenCalledWith(profile, { recursive: true, force: true })
 })

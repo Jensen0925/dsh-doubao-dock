@@ -503,16 +503,19 @@ export async function launchLoginBrowser(options: LoginBrowserLaunchOptions): Pr
   mkdirSync(options.directory, { recursive: true, mode: 0o700 })
   const profile = mkdtempSync(join(options.directory, 'login-browser-'))
   const child = spawn(executable, [...(options.headless ? ['--headless=new', '--window-size=1280,900'] : []), '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-sync', '--new-window', 'about:blank'], { stdio: 'ignore', windowsHide: options.headless === true, detached: false, shell: false })
-  let exited = false
-  child.once('exit', () => { exited = true })
-  child.once('error', () => { exited = true })
+  // On Windows, Edge/Chrome can hand off to a new process and let the launcher exit
+  // with code 0 while the browser owning --user-data-dir is still starting. A launcher
+  // exit alone therefore does not mean the browser failed; only a spawn error does.
+  let spawnFailed = false
+  child.once('error', () => { spawnFailed = true })
   let cdp: CdpConnection | undefined
   let closing: Promise<void> | undefined
   const close = (): Promise<void> => closing ??= (async () => {
     await cdp?.call('Browser.close').catch(() => {})
     cdp?.close()
     await terminateBrowser(child)
-    for (let attempt = 0; attempt < 5; attempt++) {
+    await terminateProfileBrowser(profile)
+    for (let attempt = 0; attempt < 10; attempt++) {
       try { rmSync(profile, { recursive: true, force: true }); break } catch { await delay(200) }
     }
   })()
@@ -521,7 +524,7 @@ export async function launchLoginBrowser(options: LoginBrowserLaunchOptions): Pr
   try {
     let wsUrl: string | undefined
     const deadline = Date.now() + 20_000
-    while (Date.now() < deadline && !exited) {
+    while (Date.now() < deadline && !spawnFailed) {
       options.signal.throwIfAborted()
       try {
         const [port, path] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').trim().split(/\r?\n/)
@@ -601,7 +604,7 @@ export async function launchLoginBrowser(options: LoginBrowserLaunchOptions): Pr
     return {
       async verifySession(signal) {
         signal.throwIfAborted()
-        if (exited) throw new AuthError('登录浏览器已关闭，账号核验未完成。', 'BROWSER_CLOSED')
+        if (cdp!.socket.readyState !== 1) throw new AuthError('登录浏览器已关闭，账号核验未完成。', 'BROWSER_CLOSED')
         await abortableIdentity(attachPages(), signal)
         if (!loginSessionId) throw new AuthError('无法定位本次独立登录页面，已停止核验。', 'BROWSER_PROTOCOL', 502)
         const pageDeadline = Date.now() + 10_000
@@ -631,7 +634,7 @@ export async function launchLoginBrowser(options: LoginBrowserLaunchOptions): Pr
       },
       async snapshot(signal) {
         signal.throwIfAborted()
-        if (exited) throw new AuthError('登录浏览器已关闭，登录未完成。', 'BROWSER_CLOSED')
+        if (cdp!.socket.readyState !== 1) throw new AuthError('登录浏览器已关闭，登录未完成。', 'BROWSER_CLOSED')
         await attachPages()
         const result = await cdp!.call('Storage.getCookies')
         const rows = Array.isArray(result.cookies) ? result.cookies as Array<{ name?: unknown; value?: unknown; domain?: unknown; expires?: unknown }> : []
@@ -652,6 +655,22 @@ export async function launchLoginBrowser(options: LoginBrowserLaunchOptions): Pr
       progress: () => navigationNeedsAttention ? '豆包登录页面暂时无法打开，请在当前窗口检查网络或刷新页面，无需重新添加账号。' : identityPending ? '已检测到登录会话，仍需获取工作模式的请求参数。请在此浏览器切到「工作」并手动发送一条消息，插件不会自动发送。' : '请在弹出的独立浏览器中扫码或使用手机号登录豆包。',
     }
   } catch (error) { options.signal.removeEventListener('abort', abort); await close(); throw error }
+}
+/**
+ * Terminate browser processes that still use one call's unique profile directory.
+ *
+ * On Windows the spawned launcher can exit with code 0 after handing off to a new
+ * browser process, so taskkill on the launcher pid cannot reach the actual browser.
+ * The unique profile path matches only the browser started for this call.
+ * @param {string} profile Absolute profile directory created for this call.
+ */
+export async function terminateProfileBrowser(profile: string): Promise<void> {
+  if (process.platform !== 'win32' || typeof profile !== 'string' || profile.length === 0) return
+  const escaped = profile.replace(/'/g, "''")
+  const script = `Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe' OR Name='chromium.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf('${escaped}', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`
+  await new Promise<void>(resolve => {
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 8000 }, () => resolve())
+  })
 }
 export async function terminateBrowser(child: ChildProcess): Promise<void> {
   if (!child.pid || child.exitCode !== null || child.signalCode !== null) return

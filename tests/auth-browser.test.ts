@@ -51,16 +51,21 @@ let pageIdentityDelayMs: number | undefined
 
 function expectTerminatedOnce() {
   if (process.platform === 'win32') {
-    expect(native.execFile).toHaveBeenCalledExactlyOnceWith('taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, expect.any(Function))
+    expect(native.execFile).toHaveBeenCalledTimes(2)
+    expect(native.execFile).toHaveBeenNthCalledWith(1, 'taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, expect.any(Function))
+    // Windows Edge can hand off to a new browser process, so the launcher pid is not enough:
+    // the unique --user-data-dir profile identifies the browser actually started for this call.
+    expect(native.execFile).toHaveBeenNthCalledWith(2, 'powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', expect.stringContaining(profile)], { windowsHide: true, timeout: 8000 }, expect.any(Function))
   } else expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM')
 }
 
 class FakeWebSocket extends EventTarget {
   closed = false
+  readyState = 0
   constructor(readonly url: string) {
     super()
     sockets.push(this)
-    queueMicrotask(() => this.dispatchEvent(new Event(failOpen ? 'error' : 'open')))
+    queueMicrotask(() => { if (!failOpen) this.readyState = 1; this.dispatchEvent(new Event(failOpen ? 'error' : 'open')) })
   }
   server(frame: Frame) {
     const event = new Event('message')
@@ -102,7 +107,7 @@ class FakeWebSocket extends EventTarget {
       this.server({ id: frame.id, result })
     })
   }
-  close() { this.closed = true; this.dispatchEvent(new Event('close')) }
+  close() { this.closed = true; this.readyState = 3; this.dispatchEvent(new Event('close')) }
 }
 
 beforeEach(() => {
@@ -391,11 +396,38 @@ test('a navigation CDP protocol error still fails instead of being mistaken for 
 test('a user-closed login window reports a recoverable error and removes its temporary profile', async () => {
   const controller = new AbortController()
   const browser = await launchLoginBrowser({ directory, signal: controller.signal })
-  child.exitCode = 0; child.emit('exit', 0, null)
+  // Closing the real window closes its CDP socket; the launcher's exit event alone does not mean
+  // the browser is gone on Windows (Edge/Chrome can hand off to a new process and let it exit).
+  sockets[0]!.close()
   await assert.rejects(browser.snapshot(controller.signal), (error: unknown) => error instanceof AuthError && error.code === 'BROWSER_CLOSED')
   await browser.close()
   expect(native.rmSync).toHaveBeenCalledWith(profile, { recursive: true, force: true })
   expect(child.kill).not.toHaveBeenCalled()
+})
+
+test('Windows launcher exit does not fail startup or close a browser that is still running', async () => {
+  // Edge/Chrome may re-launch itself and let the spawned launcher exit with code 0 while
+  // DevToolsActivePort is still being written by the browser that owns the profile.
+  native.readFileSync.mockImplementationOnce(() => { throw new Error('DevToolsActivePort not written yet') })
+  native.readFileSync.mockReturnValue('49222\n/devtools/browser/fixture-browser\n')
+  const controller = new AbortController()
+  const pending = launchLoginBrowser({ directory, signal: controller.signal })
+  child.exitCode = 0; child.emit('exit', 0, null)
+  const browser = await pending
+  try {
+    const snapshot = await browser.snapshot(controller.signal)
+    assert.ok(snapshot, 'the handed-off browser still serves CDP after its launcher exited')
+    assert.equal(sockets[0]?.closed, false)
+  } finally { await browser.close() }
+})
+
+test('a spawn error still fails startup as BROWSER_START_FAILED instead of waiting for the deadline', async () => {
+  native.readFileSync.mockImplementation(() => { throw new Error('DevToolsActivePort is not ready') })
+  const controller = new AbortController()
+  const pending = launchLoginBrowser({ directory, signal: controller.signal })
+  child.emit('error', new Error('fixture spawn error'))
+  await assert.rejects(pending, (error: unknown) => error instanceof AuthError && error.code === 'BROWSER_START_FAILED')
+  expect(native.rmSync).toHaveBeenCalledWith(profile, { recursive: true, force: true })
 })
 
 test('cancelling a launched login browser closes the browser and removes its temporary profile', async () => {

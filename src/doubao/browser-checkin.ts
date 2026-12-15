@@ -3,7 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { AuthError, browserCandidates, CdpConnection, DOUBAO_ACCOUNT_URL, parseCookieHeader, terminateBrowser } from '../auth.js'
+import { AuthError, browserCandidates, CdpConnection, DOUBAO_ACCOUNT_URL, parseCookieHeader, terminateBrowser, terminateProfileBrowser } from '../auth.js'
 import { parseUserId } from '../identity.js'
 import type { DoubaoSessionSecret } from '../types.js'
 import { DAILY_CHECKIN_GROUP, DOUBAO_ORIGIN, number, parseCheckinResult, parseDailyCheckin, PATHS, record, type CheckinObservation, type CheckinResult, type DailyCheckinTask } from './protocol.js'
@@ -76,13 +76,17 @@ export async function launchCheckinBrowser(options: { directory: string; signal:
   if (!executable) throw fail('BROWSER_NOT_FOUND', '未找到 Chrome、Edge 或 Chromium，请安装浏览器后再签到。', 400)
   mkdirSync(options.directory, { recursive: true, mode: 0o700 })
   const profile = mkdtempSync(join(options.directory, 'checkin-browser-'))
-  let child: ChildProcess | undefined, cdp: CdpConnection | undefined, exited = false
+  let child: ChildProcess | undefined, cdp: CdpConnection | undefined, spawnFailed = false
   let closing: Promise<void> | undefined
   const close = (): Promise<void> => closing ??= (async () => {
     // Never discover, connect to, or terminate any browser except this child.
     if (cdp) { void cdp.call('Browser.close').catch(() => {}); cdp.close() }
-    if (child) await terminateBrowser(child)
-    for (let attempt = 0; attempt < 5; attempt++) {
+    if (child) {
+      await terminateBrowser(child)
+      // The launcher pid may already be gone while the handed-off browser still owns this profile.
+      await terminateProfileBrowser(profile)
+    }
+    for (let attempt = 0; attempt < 10; attempt++) {
       try { rmSync(profile, { recursive: true, force: true }); return } catch { await delay(100) }
     }
     throw fail('BROWSER_CLEANUP_FAILED', '后台签到浏览器已退出，但临时目录清理失败，请检查本机目录权限。')
@@ -90,11 +94,13 @@ export async function launchCheckinBrowser(options: { directory: string; signal:
   try {
     chmodSync(profile, 0o700)
     child = spawn(executable, ['--headless=new', '--window-size=1280,900', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-sync', 'about:blank'], { stdio: 'ignore', windowsHide: true, detached: false, shell: false })
-    child.once('exit', () => { exited = true })
-    child.once('error', () => { exited = true })
+    // Windows Edge/Chrome may re-launch itself and let this launcher exit with code 0
+    // while the browser that owns --user-data-dir is still starting. Only a spawn
+    // error means the browser failed; a closed socket means it has gone away.
+    child.once('error', () => { spawnFailed = true })
     let wsUrl: string | undefined
     const deadline = Date.now() + 20_000
-    while (!exited && Date.now() < deadline) {
+    while (!spawnFailed && Date.now() < deadline) {
       options.signal.throwIfAborted()
       try {
         const [port, path] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').trim().split(/\r?\n/)
@@ -110,7 +116,7 @@ export async function launchCheckinBrowser(options: { directory: string; signal:
     const attached = await abortable(cdp.call('Target.attachToTarget', { targetId: target.targetId, flatten: true }), options.signal)
     if (typeof attached.sessionId !== 'string') throw fail('BROWSER_PROTOCOL', '无法连接本次独立签到页面。')
     const connection = cdp
-    return { cdp: connection, sessionId: attached.sessionId, targetId: target.targetId, isClosed: () => exited || connection.socket.readyState === 3, close }
+    return { cdp: connection, sessionId: attached.sessionId, targetId: target.targetId, isClosed: () => spawnFailed || connection.socket.readyState !== 1, close }
   } catch (error) { await close(); throw error }
 }
 
