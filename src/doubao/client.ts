@@ -100,7 +100,48 @@ export interface WorkRequestShape {
   contentType?: string
   frameEvents?: readonly string[]
 }
-const WORK_FRAME_EVENTS = new Set(['SSE_ACK', 'SSE_REPLY_END', 'STREAM_ERROR', 'FULL_MSG_NOTIFY', 'STREAM_MSG_NOTIFY', 'STREAM_CHUNK', 'CHUNK_DELTA'])
+const WORK_FRAME_EVENTS = new Set(['SSE_ACK', 'SSE_REPLY_END', 'STREAM_ERROR', 'FULL_MSG_NOTIFY', 'STREAM_MSG_NOTIFY', 'STREAM_CHUNK', 'CHUNK_DELTA', 'FETCH_STREAM', 'ASYNC_CHUNK_SNAPSHOT'])
+/**
+ * Doubao hands a long-running reply off to one or more async task streams. The
+ * main reply ends while the organizer and its sub-agents keep working, and their
+ * output only exists on `/chat/async/chunk_stream`.
+ */
+interface AsyncTaskHandoff {
+  taskId: string
+  appendScene: number
+  seq: number
+  completed: boolean
+  /** 0 = the main agent's own async continuation; deeper = delegated sub-agents. */
+  depth: number
+  error?: string
+}
+const MAX_ASYNC_TASKS = 100
+/** Visible progress text for the task cards Doubao shows as collapsible panels. */
+function taskStatusText(block: Record<string, unknown>): string | undefined {
+  const content = record(block.content)
+  if (block.block_type === 10090) {
+    const task = record(content?.complex_task_block)
+    const name = string(record(task?.header)?.name) ?? string(task?.title)
+    if (!name) return undefined
+    const summary = string(record(task?.header)?.summary)
+    return `子智能体「${name}」${summary ?? '正在工作'}`
+  }
+  if (block.block_type === 10024) {
+    const tool = record(content?.generic_tool_block)
+    return string(record(tool?.header)?.summary) ?? string(tool?.summary)
+  }
+  if (block.block_type === 10025) {
+    const search = record(content?.search_query_result_block)
+    const queries = Array.isArray(search?.queries) ? search.queries.filter((query): query is string => typeof query === 'string' && Boolean(query)).slice(0, 3) : []
+    if (queries.length) return `正在搜索：${queries.join('；')}`
+    return string(record(search?.header)?.summary)
+  }
+  if (block.block_type === 10019) {
+    const file = record(content?.file_operation_block)
+    return string(record(file?.header)?.summary)
+  }
+  return undefined
+}
 const JSON_CONTENT_TYPE = /^application\/(?:[a-z0-9.+-]*\+)?json\s*(?:;|$)/i
 const diagnosticEvent = (event?: string): string => event && WORK_FRAME_EVENTS.has(event) ? event : event ? 'other' : 'message'
 function diagnosticContentType(value?: string | null): string {
@@ -129,9 +170,9 @@ export function formatWorkRiskDiagnostics(error: WorkRiskDiagnosticError): strin
   const response = value.contentType === undefined ? '' : `；响应类型 ${diagnosticContentType(value.contentType)}；帧事件 ${(value.frameEvents ?? []).slice(0, 16).map(event => event === 'message' ? 'message' : diagnosticEvent(event)).join(' → ') || '无'}`
   return `请求形态：${WORK_REQUEST_KIND_LABELS[value.kind]}；提示词 ${diagnosticCount(value.promptBytes)} 字节；声明工具 ${diagnosticCount(value.toolCount)} 个；推理档位 ${effort}；会话 ${value.continued ? '续接' : '新建'}；清空上下文 ${value.clearContext ? '是' : '否'}；风控来源 ${value.riskSource === 'upstream' ? '豆包响应' : '本地阻断'}；协议 ${value.requestMode === 'chat' ? '普通对话' : '本地任务'}${response}`
 }
-export type WorkStreamPhase = 'preparing' | 'request' | 'first-response' | 'response' | 'draining' | 'handoff'
+export type WorkStreamPhase = 'preparing' | 'request' | 'first-response' | 'response' | 'draining' | 'sub-agent' | 'handoff'
 export interface WorkStreamDiagnostics { receivedBytes: number; frameCount: number; recognizedFrames: number; ackPolls: number; nativeCommands: number }
-const WORK_PHASE_LABELS = { preparing: '准备请求时，尚未发送聊天请求', request: '连接豆包服务时', 'first-response': '等待首段响应时', response: '响应尚未结束', draining: '等待任务收尾时', handoff: '本地命令交接未完成' } as const
+const WORK_PHASE_LABELS = { preparing: '准备请求时，尚未发送聊天请求', request: '连接豆包服务时', 'first-response': '等待首段响应时', response: '响应尚未结束', draining: '等待任务收尾时', 'sub-agent': '等待子智能体任务时', handoff: '本地命令交接未完成' } as const
 type WorkTimeoutKind = WorkDeadline | 'transport'
 function timeoutMessage(phase: WorkStreamPhase, diagnostics: WorkStreamDiagnostics, kind: WorkTimeoutKind, limitMs: number): string {
   const label = Object.hasOwn(WORK_PHASE_LABELS, phase) ? WORK_PHASE_LABELS[phase] : WORK_PHASE_LABELS.request
@@ -781,7 +822,9 @@ export class DoubaoClient {
       signal.throwIfAborted()
       return new Response(result.text, { status: result.status, headers: { 'content-type': 'application/json' } })
     }
-    if (path === PATHS.chat) {
+    // The async task stream is a long-lived SSE response too; both share the
+    // bridge's streaming dispatch and cancellation cleanup.
+    if (path === PATHS.chat || path === PATHS.asyncStream) {
       const controller = new AbortController()
       const bridgeSignal = AbortSignal.any([signal, controller.signal])
       let metadata = { status: 200, contentType: 'text/event-stream' }
@@ -1489,12 +1532,150 @@ export class DoubaoClient {
         return images.map(image => ({ ...image }))
       }
       let pendingConversation: WorkConversation | undefined
+      // Async task streams the main reply hands off to (organizer + sub-agents).
+      const handoffs: AsyncTaskHandoff[] = []
+      /** Only changed card text is relayed, so repeated patches stay quiet. */
+      const statusUpdates = (node: unknown, emitted: Map<string, string>): string[] => {
+        const found: string[] = []
+        const walk = (value: unknown, depth: number): void => {
+          if (depth > 40 || value === null || typeof value !== 'object') return
+          if (Array.isArray(value)) { for (const item of value) walk(item, depth + 1); return }
+          const item = record(value)!
+          if (typeof item.block_type === 'number') {
+            const text = taskStatusText(item)
+            if (text) {
+              const id = string(item.block_id) ?? text
+              if (emitted.get(id) !== text) { emitted.set(id, text); found.push(text) }
+            }
+          }
+          for (const child of Object.values(item)) if (child !== null && typeof child === 'object') walk(child, depth + 1)
+        }
+        walk(node, 0)
+        return found
+      }
+      /**
+       * Follow one async task stream. Sub-agent reports are relayed as reasoning
+       * so the organizer's synthesis stays the visible answer while every
+       * delegated result remains readable.
+       */
+      const followTask = async function* (this: DoubaoClient, task: AsyncTaskHandoff): AsyncGenerator<WorkStreamEvent> {
+        const response = await this.request(PATHS.asyncStream, {
+          task_id: task.taskId, seq_start: task.seq, append_scene: task.appendScene, ext: {},
+        }, life.signal, () => options.onProgress?.())
+        if (!response.body) throw new DoubaoError('豆包子智能体任务流未返回响应体。', 'EMPTY_RESPONSE', 502)
+        const reader = response.body.getReader()
+        const decoder = new TextDecoder()
+        const taskParser = new DoubaoFrameParser(8_388_608)
+        const emitted = new Map<string, string>()
+        try {
+          for (;;) {
+            life.signal.throwIfAborted()
+            const { value, done } = await reader.read()
+            this.assertCurrent()
+            diagnostics.receivedBytes += value?.byteLength ?? 0
+            let frames: DoubaoFrame[]
+            try { frames = taskParser.push(decoder.decode(value, { stream: !done }), done) }
+            catch (error) {
+              if (error instanceof FrameSizeError) throw new DoubaoError('豆包子智能体流式帧超过大小限制。', 'INVALID_RESPONSE', 502)
+              throw error
+            }
+            for (const frame of frames) {
+              life.signal.throwIfAborted()
+              diagnostics.frameCount += 1
+              if (WORK_FRAME_EVENTS.has(frame.event ?? '')) diagnostics.recognizedFrames += 1
+              let payload: unknown = {}
+              if (frame.data) { try { payload = JSON.parse(frame.data) } catch { throw new DoubaoError('豆包子智能体流式帧格式无效。', 'INVALID_RESPONSE', 502) } }
+              const frameValue = record(payload)
+              // SSE ids are per-stream sequence numbers; a snapshot may jump ahead.
+              const id = Number(frame.id)
+              if (Number.isFinite(id) && id > task.seq) task.seq = id
+              if (frame.event === 'ASYNC_CHUNK_SNAPSHOT') {
+                const next = number(frameValue?.next_seq)
+                if (next !== undefined) task.seq = Math.max(task.seq, next)
+                continue
+              }
+              if (frame.event === 'FETCH_STREAM') {
+                const childId = string(frameValue?.fetch_key)
+                if (number(frameValue?.fetch_type) === 2 && childId) {
+                  if (handoffs.length >= MAX_ASYNC_TASKS) throw new DoubaoError('豆包子智能体任务数量超过本轮上限。', 'TASK_LIMIT', 502)
+                  if (!handoffs.some(item => item.taskId === childId)) {
+                    handoffs.push({ taskId: childId, appendScene: number(frameValue?.append_scene) ?? 0, seq: 0, completed: false, depth: task.depth + 1 })
+                  }
+                }
+                continue
+              }
+              if (frame.event === 'STREAM_ERROR') {
+                // Reuse the main stream's classification: a risk challenge must
+                // pause the account, and refusals keep their precise codes. The
+                // message never repeats upstream text.
+                throw this.upstream(number(frameValue?.error_code ?? frameValue?.code) ?? -1, string(frameValue?.error_msg ?? frameValue?.msg ?? frameValue?.message), frameValue)
+              }
+              if (frame.event === 'gateway-error') throw new DoubaoError('豆包子智能体任务流中断，未收到完整结果。请稍后重试。', 'TASK_STREAM_CLOSED', 502)
+              if (frame.event === 'STREAM_TIMEOUT_CONTROL' || frame.event === 'SSE_HEARTBEAT') {
+                // The server may stay silent for up to `next_chunk_pending` while
+                // a sub-agent works; a live stream is not a hung one.
+                responseTimer.pause(false)
+                if (!life.signal.aborted) responseTimer.start(outputSeen)
+                continue
+              }
+              if (frame.event === 'SSE_REPLY_END') {
+                // Only end_type 3 completes this task; other boundaries precede more blocks.
+                if (number(frameValue?.end_type) === 3) return
+                continue
+              }
+              const content = frame.event === 'STREAM_MSG_NOTIFY' ? record(frameValue?.content)?.content_block
+                : frame.event === 'STREAM_CHUNK' || frame.event === 'CHUNK_DELTA' ? payload : undefined
+              if (content === undefined) continue
+              const statuses = statusUpdates(content, emitted)
+              if (statuses.length) {
+                consumerPaused = true
+                responseTimer.pause(false)
+                yield { reasoning: statuses.map(status => status + '\n').join('') }
+                consumerPaused = false
+                if (!life.signal.aborted) responseTimer.start(outputSeen)
+              }
+              const collected = collectText(content, state)
+              const updatedImages = imageUpdates(content)
+              const text = task.depth === 0 ? collected.text : ''
+              const reasoning = task.depth === 0 ? collected.reasoning : collected.text + collected.reasoning
+              if (collected.text || collected.reasoning || updatedImages) phase = 'response'
+              visible ||= Boolean(text || updatedImages?.length)
+              outputSeen ||= Boolean(collected.text || collected.reasoning || updatedImages?.length)
+              if (text || reasoning || updatedImages) {
+                consumerPaused = true
+                responseTimer.pause(Boolean(text || reasoning || updatedImages?.length))
+                yield { ...(text ? { text } : {}), ...(reasoning ? { reasoning } : {}), ...(updatedImages ? { images: updatedImages } : {}) }
+                consumerPaused = false
+                if (!life.signal.aborted) responseTimer.start(outputSeen)
+              }
+            }
+            if (done) break
+          }
+          // Local EOF is not a completed task: the server never sent its final
+          // boundary, so the sub-agent result would be partial.
+          throw new DoubaoError('豆包子智能体任务流提前断开，本轮未完成。', 'STREAM_CLOSED', 502)
+        } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
+      }
       const handle = (frame: DoubaoFrame): WorkStreamEvent | undefined => {
         this.assertCurrent()
         let payload: unknown = {}
         if (frame.data) { try { payload = JSON.parse(frame.data) } catch { throw new DoubaoError('豆包流式帧格式无效。', 'INVALID_RESPONSE', 502) } }
         const value = record(payload)
         if (frame.event !== 'STREAM_ERROR' && WORK_FRAME_EVENTS.has(frame.event ?? '')) progressObserved = true
+        if (frame.event === 'FETCH_STREAM') {
+          // The organizer delegated work to an async task (a sub-agent). Its
+          // process and output live on a separate stream the main reply never
+          // carries, so record the handoff instead of ending the turn.
+          const taskId = string(value?.fetch_key)
+          if (number(value?.fetch_type) === 2 && taskId) {
+            if (handoffs.length >= MAX_ASYNC_TASKS) throw new DoubaoError('豆包子智能体任务数量超过本轮上限。', 'TASK_LIMIT', 502)
+            if (!handoffs.some(task => task.taskId === taskId)) {
+              handoffs.push({ taskId, appendScene: number(value?.append_scene) ?? 0, seq: 0, completed: false, depth: 0 })
+            }
+            options.onProgress?.()
+          }
+          return undefined
+        }
         if (frame.event === 'SSE_ACK') {
           const query = Array.isArray(value?.query_list) ? record(value.query_list[0]) : undefined
           questionId = string(query?.question_id) ?? questionId
@@ -1619,6 +1800,32 @@ export class DoubaoClient {
         }
         if (done && awaitingWorkFrame) throw new DoubaoError('豆包未返回预期的流式响应。', 'INVALID_RESPONSE', 502)
         if (done || ended) break
+      }
+      // The organizer and its sub-agents keep working after the main reply's
+      // SSE_REPLY_END. Follow every handed-off stream so their progress and
+      // output reach Harness instead of being lost with the finished reply.
+      if (handoffs.length && !life.signal.aborted) {
+        phase = 'sub-agent'
+        responseTimer.start(outputSeen)
+        try {
+          for (let index = 0; index < handoffs.length; index += 1) {
+            const task = handoffs[index]!
+            if (task.completed) continue
+            try { yield* followTask.call(this, task) }
+            catch (error) {
+              // A classified upstream refusal (risk, quota, auth, protocol)
+              // still owns the turn; only unexpected failures become a task
+              // stream error, and their text stays private.
+              this.assertCurrent()
+              life.signal.throwIfAborted()
+              if (error instanceof DoubaoError) throw error
+              task.error ??= error instanceof Error ? error.message : String(error)
+            } finally { task.completed = true }
+          }
+        } finally { responseTimer.stop() }
+        const failed = handoffs.find(task => task.error !== undefined)
+        // Upstream text stays private: the task error is never echoed to the user.
+        if (failed) throw new DoubaoError('豆包子智能体任务流中断，未收到完整结果。请稍后重试。', 'TASK_STREAM_CLOSED', 502)
       }
       streamDone = true
       life.signal.throwIfAborted()

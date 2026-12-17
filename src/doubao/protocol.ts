@@ -21,6 +21,8 @@ export const PATHS = {
   ack: '/alice/office/tool_local/msg/ack', upload: '/alice/office/tool_local/upload_command_result',
   projectList: '/im/project/list', projectCreate: '/im/project/create',
   complete: '/alice/office/tool_local/msg/complete', breakStream: '/im/message/break_stream_msg',
+  // Sub-agent (complex task) continuations are fetched after the main reply ends.
+  asyncStream: '/chat/async/chunk_stream',
 } as const
 // The PC campaign's task is discovered before any claim; this is not proof of eligibility.
 export const DAILY_CHECKIN_GROUP = 'pc_incentive_task_mvp_v3'
