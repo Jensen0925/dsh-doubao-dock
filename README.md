@@ -51,7 +51,7 @@
 
 安装前请准备：
 
-- 支持第三方组合包（bundle）的 **DeepSeek Harness**。当前源码已核对 `0.2.2-rc.5`、`0.3.0-rc.1` 和 `0.3.0-rc.2` 的宿主接口，详见[兼容说明](docs/DEVELOPMENT.md#环境准备)。
+- 支持第三方组合包（bundle）的 **DeepSeek Harness**。当前源码已核对 `0.2.2-rc.5`、`0.3.0-rc.1`、`0.3.0-rc.2` 和 `0.3.0-rc.3` 的宿主接口，详见[兼容说明](docs/DEVELOPMENT.md#环境准备)。
 - 可使用豆包 **「工作」模式** 的账号。
 - 与插件运行在同一台电脑上的 **Chrome、Edge 或 Chromium**，用于独立窗口登录和无界面签到。
 

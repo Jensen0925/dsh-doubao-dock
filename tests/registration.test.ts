@@ -528,7 +528,7 @@ test('host access is checked per request and admitted requests still reach the H
   } finally { f.dispose() }
 })
 
-test.for(['0.2.2-rc.5', '0.2.3-alpha.2', '0.3.0-rc.1', '0.3.0-rc.2'] as const)('settings reads and writes return JSON over HTTP with DSH %s admission', async version => {
+test.for(['0.2.2-rc.5', '0.2.3-alpha.2', '0.3.0-rc.1', '0.3.0-rc.2', '0.3.0-rc.3'] as const)('settings reads and writes return JSON over HTTP with DSH %s admission', async version => {
   const f = fixture()
   // Since 0.2.3-alpha.2 the web server passes the Peer it has already admitted.
   const peer: HostPeer | undefined = version === '0.2.2-rc.5' ? undefined : { principal: { kind: 'owner' }, signal: new AbortController().signal }
