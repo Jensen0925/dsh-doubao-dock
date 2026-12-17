@@ -51,7 +51,7 @@ The check-in screenshot shows **20 demo credits** claimed per account without co
 
 Before installing, you need:
 
-- **DeepSeek Harness** with third-party bundle support. The current source has been checked against the host interfaces in `0.2.2-rc.5`, `0.3.0-rc.1`, and `0.3.0-rc.2`. See the [compatibility notes (Chinese)](docs/DEVELOPMENT.md#环境准备).
+- **DeepSeek Harness** with third-party bundle support. The current source has been checked against the host interfaces in `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2`, and `0.3.0-rc.3`. See the [compatibility notes (Chinese)](docs/DEVELOPMENT.md#环境准备).
 - A Doubao account with access to **Work mode**.
 - **Chrome or Edge on the computer running the plugin**, for sign-in in a separate window and check-in in headless mode.
 

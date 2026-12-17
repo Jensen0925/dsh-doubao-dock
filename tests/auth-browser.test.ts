@@ -49,13 +49,20 @@ let holdBrowserClose: boolean
 let pageIdentityResult: Record<string, unknown>
 let pageIdentityDelayMs: number | undefined
 
+function profileKillScripts(): string[] {
+  return native.execFile.mock.calls
+    .filter(call => call[0] === 'powershell.exe')
+    .map(call => Buffer.from(String((call[1] as string[])[3]), 'base64').toString('utf16le'))
+}
+
 function expectTerminatedOnce() {
   if (process.platform === 'win32') {
     expect(native.execFile).toHaveBeenCalledTimes(2)
     expect(native.execFile).toHaveBeenNthCalledWith(1, 'taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, expect.any(Function))
     // Windows Edge can hand off to a new browser process, so the launcher pid is not enough:
     // the unique --user-data-dir profile identifies the browser actually started for this call.
-    expect(native.execFile).toHaveBeenNthCalledWith(2, 'powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', expect.stringContaining(profile)], { windowsHide: true, timeout: 8000 }, expect.any(Function))
+    expect(native.execFile).toHaveBeenNthCalledWith(2, 'powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', expect.any(String)], { windowsHide: true, timeout: 8000 }, expect.any(Function))
+    assert.ok(profileKillScripts().some(script => script.includes(profile)), 'the cleanup script must name the temporary profile')
   } else expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM')
 }
 
@@ -407,7 +414,7 @@ test('a user-closed login window reports a recoverable error and removes its tem
   expect(child.kill).not.toHaveBeenCalled()
 })
 
-test('Windows launcher exit does not fail startup or close a browser that is still running', async () => {
+test('launcher exit keeps the handed-off browser on Windows but fails startup elsewhere', async () => {
   // Edge/Chrome may re-launch itself and let the spawned launcher exit with code 0 while
   // DevToolsActivePort is still being written by the browser that owns the profile.
   native.readFileSync.mockImplementationOnce(() => { throw new Error('DevToolsActivePort not written yet') })
@@ -415,6 +422,12 @@ test('Windows launcher exit does not fail startup or close a browser that is sti
   const controller = new AbortController()
   const pending = launchLoginBrowser({ directory, signal: controller.signal })
   child.exitCode = 0; child.emit('exit', 0, null)
+  if (process.platform !== 'win32') {
+    // Only Windows hands the browser off; everywhere else an exit means it is gone.
+    await assert.rejects(pending, (error: unknown) => error instanceof AuthError && error.code === 'BROWSER_START_FAILED')
+    expect(native.rmSync).toHaveBeenCalledWith(profile, { recursive: true, force: true })
+    return
+  }
   const browser = await pending
   try {
     const snapshot = await browser.snapshot(controller.signal)

@@ -76,7 +76,7 @@ export async function launchCheckinBrowser(options: { directory: string; signal:
   if (!executable) throw fail('BROWSER_NOT_FOUND', '未找到 Chrome、Edge 或 Chromium，请安装浏览器后再签到。', 400)
   mkdirSync(options.directory, { recursive: true, mode: 0o700 })
   const profile = mkdtempSync(join(options.directory, 'checkin-browser-'))
-  let child: ChildProcess | undefined, cdp: CdpConnection | undefined, spawnFailed = false
+  let child: ChildProcess | undefined, cdp: CdpConnection | undefined, spawnFailed = false, exited = false
   let closing: Promise<void> | undefined
   const close = (): Promise<void> => closing ??= (async () => {
     // Never discover, connect to, or terminate any browser except this child.
@@ -95,12 +95,13 @@ export async function launchCheckinBrowser(options: { directory: string; signal:
     chmodSync(profile, 0o700)
     child = spawn(executable, ['--headless=new', '--window-size=1280,900', '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-sync', 'about:blank'], { stdio: 'ignore', windowsHide: true, detached: false, shell: false })
     // Windows Edge/Chrome may re-launch itself and let this launcher exit with code 0
-    // while the browser that owns --user-data-dir is still starting. Only a spawn
-    // error means the browser failed; a closed socket means it has gone away.
+    // while the browser that owns --user-data-dir is still starting. Other platforms
+    // have no hand-off, so their exit still fails startup immediately.
+    child.once('exit', () => { exited = true })
     child.once('error', () => { spawnFailed = true })
     let wsUrl: string | undefined
     const deadline = Date.now() + 20_000
-    while (!spawnFailed && Date.now() < deadline) {
+    while (!spawnFailed && !(exited && process.platform !== 'win32') && Date.now() < deadline) {
       options.signal.throwIfAborted()
       try {
         const [port, path] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').trim().split(/\r?\n/)

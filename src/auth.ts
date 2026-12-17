@@ -505,8 +505,11 @@ export async function launchLoginBrowser(options: LoginBrowserLaunchOptions): Pr
   const child = spawn(executable, [...(options.headless ? ['--headless=new', '--window-size=1280,900'] : []), '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-sync', '--new-window', 'about:blank'], { stdio: 'ignore', windowsHide: options.headless === true, detached: false, shell: false })
   // On Windows, Edge/Chrome can hand off to a new process and let the launcher exit
   // with code 0 while the browser owning --user-data-dir is still starting. A launcher
-  // exit alone therefore does not mean the browser failed; only a spawn error does.
+  // exit alone therefore does not mean the browser failed there; other platforms have
+  // no hand-off, so an exit still fails startup immediately.
   let spawnFailed = false
+  let exited = false
+  child.once('exit', () => { exited = true })
   child.once('error', () => { spawnFailed = true })
   let cdp: CdpConnection | undefined
   let closing: Promise<void> | undefined
@@ -524,7 +527,7 @@ export async function launchLoginBrowser(options: LoginBrowserLaunchOptions): Pr
   try {
     let wsUrl: string | undefined
     const deadline = Date.now() + 20_000
-    while (Date.now() < deadline && !spawnFailed) {
+    while (Date.now() < deadline && !spawnFailed && !(exited && process.platform !== 'win32')) {
       options.signal.throwIfAborted()
       try {
         const [port, path] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').trim().split(/\r?\n/)
@@ -665,11 +668,20 @@ export async function launchLoginBrowser(options: LoginBrowserLaunchOptions): Pr
  * @param {string} profile Absolute profile directory created for this call.
  */
 export async function terminateProfileBrowser(profile: string): Promise<void> {
-  if (process.platform !== 'win32' || typeof profile !== 'string' || profile.length === 0) return
+  if (process.platform !== 'win32' || typeof profile !== 'string') return
+  // Only a profile directory created for one call is safe to match by command line.
+  // A broad path would otherwise terminate unrelated Chromium processes.
+  const leaf = profile.split(/[\\/]/).pop() ?? ''
+  if (!/^(?:login|checkin)-browser-.{6,}$/.test(leaf)) return
   const escaped = profile.replace(/'/g, "''")
-  const script = `Get-CimInstance Win32_Process -Filter "Name='msedge.exe' OR Name='chrome.exe' OR Name='chromium.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf('${escaped}', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`
+  // Match every process that owns this unique profile instead of a fixed browser
+  // name list, so browsers selected through DOUBAO_BROWSER_PATH are cleaned up too.
+  // The script travels base64-encoded: with -Command the profile path would be on
+  // the PowerShell command line and the query would match PowerShell itself.
+  const script = `Get-CimInstance Win32_Process | Where-Object { $_.CommandLine -and $_.CommandLine.IndexOf('${escaped}', [System.StringComparison]::OrdinalIgnoreCase) -ge 0 } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`
+  const encoded = Buffer.from(script, 'utf16le').toString('base64')
   await new Promise<void>(resolve => {
-    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 8000 }, () => resolve())
+    execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', encoded], { windowsHide: true, timeout: 8000 }, () => resolve())
   })
 }
 export async function terminateBrowser(child: ChildProcess): Promise<void> {

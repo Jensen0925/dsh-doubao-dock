@@ -72,12 +72,19 @@ beforeEach(() => {
   vi.stubGlobal('WebSocket', FakeWebSocket)
 })
 afterEach(() => vi.unstubAllGlobals())
+function profileKillScripts(): string[] {
+  return native.execFile.mock.calls
+    .filter(call => call[0] === 'powershell.exe')
+    .map(call => Buffer.from(String((call[1] as string[])[3]), 'base64').toString('utf16le'))
+}
+
 function expectOwnedCleanup() {
   expect(native.rmSync).toHaveBeenCalledExactlyOnceWith(profile, { recursive: true, force: true })
   if (process.platform === 'win32') {
     expect(native.execFile).toHaveBeenCalledTimes(2)
     expect(native.execFile).toHaveBeenNthCalledWith(1, 'taskkill', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 }, expect.any(Function))
-    expect(native.execFile).toHaveBeenNthCalledWith(2, 'powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', expect.stringContaining(profile)], { windowsHide: true, timeout: 8000 }, expect.any(Function))
+    expect(native.execFile).toHaveBeenNthCalledWith(2, 'powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', expect.any(String)], { windowsHide: true, timeout: 8000 }, expect.any(Function))
+    assert.ok(profileKillScripts().some(script => script.includes(profile)), 'the cleanup script must name the temporary profile')
   } else {
     expect(child.kill).toHaveBeenCalledExactlyOnceWith('SIGTERM')
     expect(native.execFile).not.toHaveBeenCalled()
@@ -168,11 +175,17 @@ test('cancelling startup while waiting for its CDP port cleans the owned resourc
   assert.equal(sockets.length, 0)
 })
 
-test('a launcher exit whose browser is still writing its port file does not fail startup', async () => {
+test('a launcher exit keeps the handed-off browser on Windows but fails startup elsewhere', async () => {
   native.readFileSync.mockImplementationOnce(() => { throw new Error('DevToolsActivePort not written yet') })
   native.readFileSync.mockReturnValue('49223\n/devtools/browser/fixture-checkin-browser\n')
   const pending = launchCheckinBrowser({ directory, signal: new AbortController().signal })
   child.exitCode = 0; child.emit('exit', 0, null)
+  if (process.platform !== 'win32') {
+    // Only Windows hands the browser off; everywhere else an exit means it is gone.
+    await assert.rejects(pending, errorCode('BROWSER_START_FAILED'))
+    expect(native.rmSync).toHaveBeenCalledWith(profile, { recursive: true, force: true })
+    return
+  }
   const browser = await pending
   try {
     assert.equal(browser.isClosed(), false, 'the handed-off browser still serves CDP after its launcher exited')
@@ -181,7 +194,8 @@ test('a launcher exit whose browser is still writing its port file does not fail
   expect(native.rmSync).toHaveBeenCalledExactlyOnceWith(profile, { recursive: true, force: true })
   if (process.platform === 'win32') {
     // The launcher pid is already gone, so there is no taskkill; only the profile-based pass runs.
-    expect(native.execFile).toHaveBeenCalledExactlyOnceWith('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', expect.stringContaining(profile)], { windowsHide: true, timeout: 8000 }, expect.any(Function))
+    expect(native.execFile).toHaveBeenCalledExactlyOnceWith('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', expect.any(String)], { windowsHide: true, timeout: 8000 }, expect.any(Function))
+    assert.ok(profileKillScripts().some(script => script.includes(profile)), 'the cleanup script must name the temporary profile')
   }
   assert.equal(browser.isClosed(), true)
 })
