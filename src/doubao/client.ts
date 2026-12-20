@@ -142,7 +142,135 @@ function taskStatusText(block: Record<string, unknown>): string | undefined {
   }
   return undefined
 }
+/** Older frames carry `content_block`; newer app builds also emit `content_blocks_v2`. */
+function contentBlocks(content: unknown): unknown {
+  const value = record(content)
+  const newer = value?.content_blocks_v2
+  // During a carrier migration both keys can be present. Prefer a populated
+  // new carrier instead of letting a stale legacy array hide it.
+  if (Array.isArray(newer) && newer.length) return newer
+  return value?.content_block ?? newer
+}
+/**
+ * STREAM_CHUNK carries blocks under `patch_op[].patch_value`. Read one carrier
+ * per patch value here so a legacy/new pair is not collected twice.
+ */
+function chunkContent(payload: unknown): unknown {
+  const value = record(payload)
+  if (!Array.isArray(value?.patch_op)) return contentBlocks(payload) ?? payload
+  const blocks: unknown[] = []
+  for (const operation of value.patch_op) {
+    const patch = record(record(operation)?.patch_value)
+    if (!patch) { blocks.push(operation); continue }
+    const selected = contentBlocks(patch)
+    if (selected === undefined) blocks.push(patch)
+    else if (Array.isArray(selected)) blocks.push(...selected)
+    else blocks.push(selected)
+  }
+  return blocks
+}
 const JSON_CONTENT_TYPE = /^application\/(?:[a-z0-9.+-]*\+)?json\s*(?:;|$)/i
+/**
+ * Two interaction cards stop a Doubao Work turn without ever sending the final
+ * reply frame: an approval the app wants the user to grant, and a clarifying
+ * question the cloud agent waits on. Neither can be answered by clicking a
+ * Harness tool, so the plugin either fails with an actionable error (approval)
+ * or relays the question and ends the turn (clarification) instead of idling
+ * into a timeout. Cards are recognized by their content keys, since the same
+ * card has shipped under more than one block_type (10070 / 10082); the fixed
+ * block labels below are the app's own enum, still to be captured on this SSE
+ * carrier. Only top-level blocks of a chosen carrier are inspected; block-shaped
+ * objects in ordinary content (e.g. tool payloads) and plain text are not
+ * evidence. Only explicit, bounded card fields count as evidence.
+ */
+const USER_CONFIRMATION_BLOCKS: Readonly<Record<number, string>> = { 10041: '请求确认操作', 10066: '申请权限' }
+/** The app's ask-human, local-app and authorization quick replies; other scenes are suggestions. */
+const APPROVAL_QUICK_REPLY_SCENES: ReadonlySet<number> = new Set([2, 7, 8, 9, 10, 12])
+const MAX_CLARIFY_QUESTIONS = 5
+const MAX_CLARIFY_TITLE = 500
+/** Question options are the app's own labels; keep them short and few. */
+const MAX_CLARIFY_OPTIONS = 4
+const MAX_CLARIFY_OPTION = 200
+/** Bound the relayed body so a long questionnaire cannot flood the host context. */
+const MAX_CLARIFY_BODY = 3_600
+interface ClarifyQuestion {
+  title: string
+  options: string[]
+}
+interface WorkInteraction {
+  /** A card the user must answer in the official client. */
+  confirmation?: string
+  /** An interaction_ask_block currently waiting for the user's answer. */
+  ask: boolean
+  questions: ClarifyQuestion[]
+}
+function clarifyLabel(value: unknown, max: number): string | undefined {
+  const title = string(value)?.replace(/[\u0000-\u001f\u007f-\u009f]/g, '').trim()
+  return title ? title.slice(0, max) : undefined
+}
+function clarifyOptions(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const options: string[] = []
+  for (const raw of value) {
+    if (options.length >= MAX_CLARIFY_OPTIONS) break
+    const label = clarifyLabel(record(raw)?.label, MAX_CLARIFY_OPTION)
+    if (label && !options.includes(label)) options.push(label)
+  }
+  return options
+}
+/** Slice without splitting a UTF-16 surrogate pair. */
+function clipText(value: string, max: number): string {
+  if (value.length <= max) return value
+  const end = max > 0 && /[\uD800-\uDBFF]/.test(value[max - 1] ?? '') ? max - 1 : max
+  return value.slice(0, end)
+}
+function inspectInteractionBlock(node: unknown, found: WorkInteraction): void {
+  const item = record(node)
+  if (!item) return
+  const blockType = item.block_type
+  if (typeof blockType === 'number' && Object.hasOwn(USER_CONFIRMATION_BLOCKS, blockType)) found.confirmation ??= USER_CONFIRMATION_BLOCKS[blockType]
+  const content = record(item.content)
+  const ask = record(content?.interaction_ask_block)
+  if (ask && number(ask.status) === 1 && number(ask.quick_reply_scene) !== 11) {
+    found.ask = true
+    if (Array.isArray(ask.questions)) for (const question of ask.questions) {
+      if (found.questions.length >= MAX_CLARIFY_QUESTIONS) break
+      const questionItem = record(question)
+      const title = clarifyLabel(questionItem?.title, MAX_CLARIFY_TITLE)
+      if (title && !found.questions.some(found => found.title === title)) {
+        found.questions.push({ title, options: clarifyOptions(questionItem?.options) })
+      }
+    }
+  }
+  const quick = record(content?.quick_reply_block)
+  if (quick && number(quick.status) === 1 && APPROVAL_QUICK_REPLY_SCENES.has(number(quick.scene) ?? -1)) found.confirmation ??= '确认操作或授权'
+}
+function workInteraction(node: unknown): WorkInteraction {
+  const found: WorkInteraction = { ask: false, questions: [] }
+  if (Array.isArray(node)) for (const block of node) inspectInteractionBlock(block, found)
+  else inspectInteractionBlock(node, found)
+  return found
+}
+/** Upstream text never reaches this message; only the fixed label above does. */
+function userConfirmationError(label: string): DoubaoError {
+  return new DoubaoError(
+    `豆包这一轮在等你处理「${label}」。请到豆包客户端的对应会话完成确认，然后回到 Harness 重新发起；插件不会替你点确认，这一轮也不会继续空等。`,
+    'USER_CONFIRMATION_REQUIRED', 409,
+  )
+}
+/** The questions and their short option labels are quoted verbatim (bounded). */
+function clarifyText(questions: readonly ClarifyQuestion[]): string {
+  if (!questions.length) return '豆包在等你补充信息，但没有返回可显示的问题正文。请到豆包客户端的对应会话查看，然后回到 Harness 回复或重新发起。'
+  const lines = questions.map((question, index) => `${index + 1}. ${question.title}`
+    + (question.options.length ? `\n   可选：${question.options.join(' / ')}` : ''))
+  let body = lines.join('\n')
+  if (body.length > MAX_CLARIFY_BODY) {
+    const clipped = clipText(body, MAX_CLARIFY_BODY)
+    const lastLine = clipped.lastIndexOf('\n')
+    body = (lastLine > 0 ? clipped.slice(0, lastLine) : clipped) + '\n…'
+  }
+  return `豆包在等你补充信息：\n\n${body}\n\n请在 Harness 里直接回复（有选项时回复选项文字，也可以补充说明），把补充信息发到同一条豆包会话；如果这条会话仍停在豆包客户端等待交互，请到豆包客户端回答。`
+}
 const diagnosticEvent = (event?: string): string => event && WORK_FRAME_EVENTS.has(event) ? event : event ? 'other' : 'message'
 function diagnosticContentType(value?: string | null): string {
   const mime = value?.split(';', 1)[0].trim().toLowerCase()
@@ -1442,6 +1570,9 @@ export class DoubaoClient {
     let dispatched = false
     let refusedAtHeaders = false
     let requestRejected = false
+    // A card only the user can answer in the official client is a known state,
+    // not an unknown generation: an unconfirmed stop must not pause the account.
+    let clientActionPending = false
     let operationId: string | undefined
     let dispatchAdmissionFailed = false
     const uncertain = (): void => {
@@ -1456,8 +1587,14 @@ export class DoubaoClient {
     const stopUpstreamTurn = (): void => {
       // Local EOF is not a server completion. Only a final frame or a settled
       // tool handoff proves that an accepted generation no longer needs stopping.
-      if (stopRequested || ended || handoff.calls.length || !questionId || !conversation?.conversationId) return
-      stopRequested = this.stopGeneration(conversation.conversationId, questionId).then(confirmed => { stopConfirmed = confirmed; if (!confirmed) uncertain() }, () => uncertain())
+      if (stopRequested || handoff.calls.length || !questionId || !conversation?.conversationId) return
+      // A confirmation can arrive after the main reply handed work to an async
+      // task stream. That pending card still needs a stop request.
+      if (ended && !clientActionPending) return
+      stopRequested = this.stopGeneration(conversation.conversationId, questionId).then(
+        confirmed => { stopConfirmed = confirmed; if (!confirmed && !clientActionPending) uncertain() },
+        () => { if (!clientActionPending) uncertain() },
+      )
     }
     life.signal.addEventListener('abort', stopUpstreamTurn, { once: true })
     try {
@@ -1534,6 +1671,9 @@ export class DoubaoClient {
       let pendingConversation: WorkConversation | undefined
       // Async task streams the main reply hands off to (organizer + sub-agents).
       const handoffs: AsyncTaskHandoff[] = []
+      // A clarifying question pauses the whole task tree. Stop following the
+      // remaining streams instead of waiting on work that cannot finish.
+      const interactionState = { asked: false }
       /** Only changed card text is relayed, so repeated patches stay quiet. */
       const statusUpdates = (node: unknown, emitted: Map<string, string>): string[] => {
         const found: string[] = []
@@ -1623,9 +1763,12 @@ export class DoubaoClient {
                 if (number(frameValue?.end_type) === 3) return
                 continue
               }
-              const content = frame.event === 'STREAM_MSG_NOTIFY' ? record(frameValue?.content)?.content_block
-                : frame.event === 'STREAM_CHUNK' || frame.event === 'CHUNK_DELTA' ? payload : undefined
+              const content = frame.event === 'STREAM_MSG_NOTIFY' ? contentBlocks(frameValue?.content)
+                : frame.event === 'STREAM_CHUNK' ? chunkContent(payload)
+                : frame.event === 'CHUNK_DELTA' ? payload : undefined
               if (content === undefined) continue
+              const interaction = workInteraction(content)
+              if (interaction.confirmation) { clientActionPending = true; requestRejected = true; throw userConfirmationError(interaction.confirmation) }
               const statuses = statusUpdates(content, emitted)
               if (statuses.length) {
                 consumerPaused = true
@@ -1648,6 +1791,17 @@ export class DoubaoClient {
                 consumerPaused = false
                 if (!life.signal.aborted) responseTimer.start(outputSeen)
               }
+              if (interaction.ask) {
+                // The sub-agent is waiting for an answer; relay its questions
+                // and stop following this task instead of polling a paused one.
+                phase = 'response'; visible = true; outputSeen = true
+                consumerPaused = true
+                responseTimer.pause(false)
+                interactionState.asked = true
+                yield { text: clarifyText(interaction.questions) }
+                consumerPaused = false
+                return
+              }
             }
             if (done) break
           }
@@ -1655,6 +1809,17 @@ export class DoubaoClient {
           // boundary, so the sub-agent result would be partial.
           throw new DoubaoError('豆包子智能体任务流提前断开，本轮未完成。', 'STREAM_CLOSED', 502)
         } finally { await reader.cancel().catch(() => {}); reader.releaseLock() }
+      }
+      /** A clarifying question is this turn's answer: relay it and finish cleanly. */
+      const clarifyEvent = (interaction: WorkInteraction, collected: { text: string; reasoning: string }, images?: DoubaoImage[]): WorkStreamEvent => {
+        phase = 'response'; visible = true; outputSeen = true; ended = true
+        interactionState.asked = true
+        responseTimer.stop()
+        return {
+          text: [collected.text, clarifyText(interaction.questions)].filter(Boolean).join('\n\n'),
+          ...(collected.reasoning ? { reasoning: collected.reasoning } : {}),
+          ...(images ? { images } : {}),
+        }
       }
       const handle = (frame: DoubaoFrame): WorkStreamEvent | undefined => {
         this.assertCurrent()
@@ -1719,21 +1884,29 @@ export class DoubaoClient {
           const content = record(value?.content)
           const ext = record(content?.ext ?? record(value?.message)?.ext ?? value?.ext)
           if (string(ext?.expose_reason)?.includes('agent_err_real_answer')) throw new DoubaoError('豆包工作运行时未能完成本轮任务。', 'TASK_RUNTIME_UNAVAILABLE', 502)
-          const collected = collectText(content?.content_block, state)
-          const updatedImages = imageUpdates(content?.content_block)
+          const blocks = contentBlocks(content)
+          const interaction = workInteraction(blocks)
+          if (interaction.confirmation) { clientActionPending = true; requestRejected = true; throw userConfirmationError(interaction.confirmation) }
+          const collected = collectText(blocks, state)
+          const updatedImages = imageUpdates(blocks)
           if (collected.text || collected.reasoning || updatedImages) phase = 'response'
           visible ||= Boolean(collected.text) || Boolean(updatedImages?.length)
           outputSeen ||= Boolean(collected.text || collected.reasoning || updatedImages?.length)
+          if (interaction.ask) return clarifyEvent(interaction, collected, updatedImages)
           return collected.text || collected.reasoning || updatedImages ? { ...collected, ...(updatedImages ? { images: updatedImages } : {}) } : undefined
         }
         if (frame.event === 'STREAM_CHUNK' || frame.event === 'CHUNK_DELTA') {
           options.onProgress?.()
-          const collected = collectText(payload, state)
-          const updatedImages = imageUpdates(payload)
+          const content = frame.event === 'STREAM_CHUNK' ? chunkContent(payload) : payload
+          const interaction = workInteraction(content)
+          if (interaction.confirmation) { clientActionPending = true; requestRejected = true; throw userConfirmationError(interaction.confirmation) }
+          const collected = collectText(content, state)
+          const updatedImages = imageUpdates(content)
           if (collected.text || collected.reasoning || updatedImages) phase = 'response'
           // No verified snapshot discriminator: preserve deltas even when prefixes match.
           visible ||= Boolean(collected.text) || Boolean(updatedImages?.length)
           outputSeen ||= Boolean(collected.text || collected.reasoning || updatedImages?.length)
+          if (interaction.ask) return clarifyEvent(interaction, collected, updatedImages)
           return collected.text || collected.reasoning || updatedImages ? { ...collected, ...(updatedImages ? { images: updatedImages } : {}) } : undefined
         }
         return undefined
@@ -1804,11 +1977,12 @@ export class DoubaoClient {
       // The organizer and its sub-agents keep working after the main reply's
       // SSE_REPLY_END. Follow every handed-off stream so their progress and
       // output reach Harness instead of being lost with the finished reply.
-      if (handoffs.length && !life.signal.aborted) {
+      if (handoffs.length && !life.signal.aborted && !interactionState.asked) {
         phase = 'sub-agent'
         responseTimer.start(outputSeen)
         try {
           for (let index = 0; index < handoffs.length; index += 1) {
+            if (interactionState.asked) break
             const task = handoffs[index]!
             if (task.completed) continue
             try { yield* followTask.call(this, task) }
@@ -1904,7 +2078,7 @@ export class DoubaoClient {
       if (stopRequested) await stopRequested
       else if (dispatched && !requestRejected && !ended && !handoff.calls.length) uncertain()
       if (operationId !== undefined) {
-        const outcome: WorkGenerationOutcome = ended || handoff.calls.length ? 'completed' : requestRejected ? 'rejected' : stopConfirmed ? 'cancelled' : 'uncertain'
+        const outcome: WorkGenerationOutcome = requestRejected ? 'rejected' : ended || handoff.calls.length ? 'completed' : stopConfirmed ? 'cancelled' : 'uncertain'
         try { this.generationLifecycle?.settled(operationId, outcome) }
         catch {
           // Preserve the caller's result while retaining the unfinished intent
