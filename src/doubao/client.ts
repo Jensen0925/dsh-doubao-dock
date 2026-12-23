@@ -19,7 +19,7 @@ import type { DoubaoSessionSecret, ModelConfig, QuotaSummary, SessionIdentity } 
 import { blockState, buildWorkBody, collectImages, collectText, DAILY_CHECKIN_GROUP, DEFAULT_BOT_ID, DOUBAO_ORIGIN, DoubaoFrameParser, FrameSizeError, number, parseCheckinResult, parseDailyCheckin, parseModels, parseQuota, PATHS, record, string, type CheckinResult, type DailyCheckinTask, type DoubaoFrame, type DoubaoImage, type WorkRequestMode } from './protocol.js'
 import { taskWorkspaceOperationsToDshCalls, type EmulatedToolCall, type InboundTool } from './tools.js'
 import { findDesktopIdentity, type DesktopIdentity } from './desktop-identity.js'
-import { BRIDGE_ACCOUNT_MISMATCH_MESSAGE, BridgeBufferOverflowError, BridgeIdentityError, BridgeStartupError, BridgeTimeoutError, DEFAULT_BRIDGE_PORT, describeBridgeState, diagnoseBridge, liveBridge, type BridgeDiagnosis, type BridgeTransport } from './bridge.js'
+import { BRIDGE_ACCOUNT_MISMATCH_MESSAGE, BridgeBufferOverflowError, BridgeIdentityError, BridgeStartupError, BridgeTimeoutError, DEFAULT_BRIDGE_CONFIRM_TIMEOUT_MS, DEFAULT_BRIDGE_PORT, describeBridgeState, diagnoseBridge, liveBridge, type BridgeDiagnosis, type BridgeTransport } from './bridge.js'
 import { ImageInputError, uploadWorkImages, validateWorkImages, type WorkInputImage } from './image-input.js'
 import { parseCreatedProject, parseProjectPage, type DoubaoProjectSummary } from './project.js'
 import { DEFAULT_WORK_TIMEOUTS, isWorkTimeouts, watchWorkResponse, type WorkDeadline, type WorkTimeouts } from './work-timeouts.js'
@@ -437,6 +437,8 @@ export interface DoubaoClientOptions {
   autoRestartRunning?: boolean
   /** Upper bound for interactive bridge preparation, separate from generation. */
   bridgePrepareTimeoutMs?: number
+  /** How long a native restart-confirmation dialog waits for a human answer. */
+  bridgeConfirmTimeoutMs?: number
   bridgeTransport?: BridgeTransport
   /** @internal Test seam: explain an unavailable bridge without probing the real machine. */
   bridgeDiagnosis?: (signal?: AbortSignal) => Promise<BridgeDiagnosis | undefined>
@@ -470,6 +472,8 @@ async function awaitProbe<T>(signal: AbortSignal, probe: () => Promise<T>): Prom
   } finally { signal.removeEventListener('abort', abort) }
 }
 const BRIDGE_PREPARE_TIMEOUT_MS = 90_000
+/** Time left for discovery, quit and relaunch after the confirmation dialog is answered. */
+const BRIDGE_CONFIRM_TIMEOUT_GRACE_MS = 60_000
 const BRIDGE_PREPARE_TIMEOUT_MESSAGE = '签名桥准备超时。本轮未发送聊天请求。请检查豆包客户端；若客户端正在运行但未开启调试端口，请先保存内容，再完全退出豆包后重试；或在确认框中点击「退出并重启（带调试端口）」。'
 /** Empty control polls wait 1–3 seconds; no fixed-frequency retry loop. */
 export function workAckPollDelay(random: () => number = Math.random): number {
@@ -504,6 +508,7 @@ export class DoubaoClient {
   private readonly bridgePort: number
   private readonly autoRestartRunning?: boolean
   private readonly bridgePrepareTimeoutMs: number
+  private readonly bridgeConfirmTimeoutMs: number
   private readonly bridgeTransport?: BridgeTransport
   private readonly bridgeDiagnosis?: (signal?: AbortSignal) => Promise<BridgeDiagnosis | undefined>
   /** True only when nothing was injected, so a probe cannot reach the real machine in a test. */
@@ -534,12 +539,14 @@ export class DoubaoClient {
     this.canProbeBridge = options.bridgeDiagnosis !== undefined
       || (options.bridgeTransport === undefined && options.requestForTests === undefined)
     this.autoRestartRunning = options.autoRestartRunning
-    this.bridgePrepareTimeoutMs = options.bridgePrepareTimeoutMs ?? BRIDGE_PREPARE_TIMEOUT_MS
+    this.bridgeConfirmTimeoutMs = options.bridgeConfirmTimeoutMs ?? DEFAULT_BRIDGE_CONFIRM_TIMEOUT_MS
+    this.bridgePrepareTimeoutMs = options.bridgePrepareTimeoutMs ?? Math.min(MAX_TIMER_MS, Math.max(BRIDGE_PREPARE_TIMEOUT_MS, this.bridgeConfirmTimeoutMs + BRIDGE_CONFIRM_TIMEOUT_GRACE_MS))
     this.bridgeTransport = this.bridgeEnabled ? options.bridgeTransport ?? liveBridge : undefined
     this.generationLifecycle = options.generationLifecycle ? { ...options.generationLifecycle } : undefined
     if (!this.session.cookie?.trim() || !this.session.userAgent?.trim()) throw new DoubaoError('缺少豆包登录会话，请先完成浏览器登录。', 'MISSING_CREDENTIAL', 401)
     if (/[\r\n]/.test(this.session.cookie + this.session.userAgent + (this.session.secChUa ?? '') + (this.session.referer ?? ''))) throw new DoubaoError('会话请求头格式无效。', 'INVALID_CONFIG', 400)
     if (!Number.isFinite(this.timeoutMs) || this.timeoutMs <= 0 || this.timeoutMs > MAX_TIMER_MS) throw new DoubaoError('超时时间无效。', 'INVALID_CONFIG', 400)
+    if (!Number.isFinite(this.bridgeConfirmTimeoutMs) || this.bridgeConfirmTimeoutMs <= 0 || this.bridgeConfirmTimeoutMs > MAX_TIMER_MS) throw new DoubaoError('重启确认超时时间无效。', 'INVALID_CONFIG', 400)
     if (!Number.isFinite(this.bridgePrepareTimeoutMs) || this.bridgePrepareTimeoutMs <= 0 || this.bridgePrepareTimeoutMs > MAX_TIMER_MS) throw new DoubaoError('签名桥准备超时时间无效。', 'INVALID_CONFIG', 400)
     if (this.session.referer && this.session.referer !== 'chrome://doubao-chat/') {
       let referer: URL
@@ -853,7 +860,7 @@ export class DoubaoClient {
     const version = this.requestScheduler?.cooldownVersion
     try {
       this.assertRequestAdmission(signal, version)
-      const ready = await awaitProbe(signal, () => this.bridgeTransport!.ensure(this.bridgePort, { autoRestartRunning: this.autoRestartRunning, interactive: true, signal }))
+      const ready = await awaitProbe(signal, () => this.bridgeTransport!.ensure(this.bridgePort, { autoRestartRunning: this.autoRestartRunning, interactive: true, confirmTimeoutMs: this.bridgeConfirmTimeoutMs, signal }))
       this.assertRequestAdmission(signal, version)
       if (!ready) throw await this.bridgeUnavailable(signal)
     } catch (error) {

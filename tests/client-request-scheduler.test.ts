@@ -11,7 +11,7 @@ const session = { cookie: 'sessionid=private-scheduler-fixture', userAgent: 'Off
 const identity = () => Response.json({ code: 0, data: { user_id_str: 'fixture-user', name: 'Fixture' } })
 const model: ModelConfig = { id: 'work', modelItemKey: 'work', name: 'Offline', mode: 'work', source: 'manual', enabled: true, contextWindow: 128000, maxTokens: 8192, images: false, reasoning: false, tools: false, thinking: 'disabled' }
 
-test.each(['timeoutMs', 'bridgePrepareTimeoutMs'] as const)('%s cannot overflow a Node timer and turn into a one-millisecond timeout', key => {
+test.each(['timeoutMs', 'bridgePrepareTimeoutMs', 'bridgeConfirmTimeoutMs'] as const)('%s cannot overflow a Node timer and turn into a one-millisecond timeout', key => {
   assert.doesNotThrow(() => new DoubaoClient({ session, [key]: 2_147_483_647 }))
   assert.throws(() => new DoubaoClient({ session, [key]: 2_147_483_648 }), { code: 'INVALID_CONFIG' })
 })

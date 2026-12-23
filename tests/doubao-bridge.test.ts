@@ -410,3 +410,11 @@ test('background account checks stop locally without launching or asking to rest
   assert.equal(direct, 0)
   assert.equal(signed, 0)
 })
+
+test('the default bridge preparation bound scales with a longer confirmation timeout', () => {
+  const read = (client: DoubaoClient): number => (client as unknown as { bridgePrepareTimeoutMs: number }).bridgePrepareTimeoutMs
+  assert.equal(read(new DoubaoClient({ session })), 180_000)
+  assert.equal(read(new DoubaoClient({ session, bridgeConfirmTimeoutMs: 45_000 })), 105_000)
+  assert.equal(read(new DoubaoClient({ session, bridgeConfirmTimeoutMs: 45_000, bridgePrepareTimeoutMs: 500 })), 500)
+  assert.throws(() => new DoubaoClient({ session, bridgeConfirmTimeoutMs: 0 }), { code: 'INVALID_CONFIG' })
+})

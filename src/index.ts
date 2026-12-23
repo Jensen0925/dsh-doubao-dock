@@ -11,6 +11,7 @@ export const inject=['llm']
 export const Config=z.object({
   enabled:z.boolean().default(true).description('启用豆包模型服务'),
   autoRestartRunning:z.boolean().default(bridgeRestartAllowed()).description('豆包已运行但未开启调试端口时自动退出并重启（默认关闭，可能影响其他会话）'),
+  bridgeConfirmTimeoutSeconds:z.number().min(5).max(600).default(120).description('「退出并重启豆包」确认框等待用户回答的秒数（默认 120 秒）'),
   projectId:z.string().default('').description('新建豆包会话归入的项目 ID（纯数字；留空表示不归档）'),
   projectName:z.string().default('').description('项目名称（项目 ID 为空时按名称查找，不存在则创建）'),
   theme:z.union(['auto','light','dark']).default('auto').description('设置面板配色：auto 跟随宿主/系统，light 强制浅色，dark 强制深色'),
@@ -39,10 +40,11 @@ interface WebContext {
   connection:{admit(req:IncomingMessage):{peer:HostPeer}|{rejection:401|403|503}}
   webServer:{register(route:{kind:'exact';path:string;auth:'required';handler:(req:IncomingMessage,res:ServerResponse,peer?:HostPeer)=>void|Promise<void>}):()=>void}
 }
-export function apply(ctx:HostContext,config:{enabled?:boolean;autoRestartRunning?:boolean;projectId?:string;projectName?:string;theme?:'auto'|'light'|'dark';allowedPluginTools?:string[]}={}) {
+export function apply(ctx:HostContext,config:{enabled?:boolean;autoRestartRunning?:boolean;bridgeConfirmTimeoutSeconds?:number;projectId?:string;projectName?:string;theme?:'auto'|'light'|'dark';allowedPluginTools?:string[]}={}) {
   if(config.enabled===false)return
   const conversations=new FileConversationStore()
-  const clientOptions={desktopIdentity:envBoolean('DOUBAO_DOCK_DESKTOP_IDENTITY',true),bridge:envBoolean('DOUBAO_DOCK_SIGNED_BRIDGE',true),bridgePolicy:'strict' as const,bridgePort:envPort('DOUBAO_DOCK_BRIDGE_PORT',9222),autoRestartRunning:config.autoRestartRunning??bridgeRestartAllowed()}
+  const bridgeConfirmTimeoutMs=Math.round((config.bridgeConfirmTimeoutSeconds??120)*1000)
+  const clientOptions={desktopIdentity:envBoolean('DOUBAO_DOCK_DESKTOP_IDENTITY',true),bridge:envBoolean('DOUBAO_DOCK_SIGNED_BRIDGE',true),bridgePolicy:'strict' as const,bridgePort:envPort('DOUBAO_DOCK_BRIDGE_PORT',9222),autoRestartRunning:config.autoRestartRunning??bridgeRestartAllowed(),bridgeConfirmTimeoutMs}
   const service=new DockService({clientOptions,projectId:config.projectId,projectName:config.projectName,theme:config.theme,
     forgetAccountConversations:id=>conversations.forgetAccount(id),
     onModelsUpdated:()=>{ctx.emit('llm/models-updated','doubao')}})

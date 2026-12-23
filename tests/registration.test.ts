@@ -135,6 +135,8 @@ test('package identity and Config expose an enabled-by-default native plugin', (
   assert.equal(Config({}).autoRestartRunning, false)
   assert.equal(Config({ autoRestartRunning: true }).autoRestartRunning, true)
   assert.equal(Config({ autoRestartRunning: false }).autoRestartRunning, false)
+  assert.equal(Config({}).bridgeConfirmTimeoutSeconds, 120)
+  assert.equal(Config({ bridgeConfirmTimeoutSeconds: 45 }).bridgeConfirmTimeoutSeconds, 45)
   assert.equal(Config({}).theme, 'auto')
   assert.equal(Config({ theme: 'dark' }).theme, 'dark')
   assert.deepEqual(Config({}).allowedPluginTools, [])
@@ -323,6 +325,7 @@ test('plugin configuration controls automatic restart in the registered adapter,
     [{ autoRestartRunning: true }, undefined, true],
     [{}, '1', true],
     [{ autoRestartRunning: false }, '1', false],
+    [{ bridgeConfirmTimeoutSeconds: 45 }, undefined, false],
   ] as const) {
     const f = fixture()
     const ensure = vi.spyOn(liveBridge, 'ensure').mockRejectedValue(new BridgeStartupError('请手动退出豆包后重试。'))
@@ -342,6 +345,7 @@ test('plugin configuration controls automatic restart in the registered adapter,
       assert.equal(ensure.mock.calls.length, 1)
       assert.equal(ensure.mock.calls[0][1]?.autoRestartRunning, expected)
       assert.equal(ensure.mock.calls[0][1]?.interactive, true)
+      assert.equal(ensure.mock.calls[0][1]?.confirmTimeoutMs, ((config as { bridgeConfirmTimeoutSeconds?: number }).bridgeConfirmTimeoutSeconds ?? 120) * 1000)
       const last = chunks.at(-1)
       assert.ok(last?.type === 'finish')
       assert.equal(last.reason.failure?.code, 'BRIDGE_RESTART_REQUIRED')

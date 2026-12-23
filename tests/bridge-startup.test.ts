@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
 import { afterEach, beforeEach, expect, test, vi } from 'vitest'
-import { BridgeStartupError, discoverClientExe, ensureBridge, forgetBridgeAttempts, launchClient } from '../src/doubao/bridge.js'
+import { BridgeStartupError, DEFAULT_BRIDGE_CONFIRM_TIMEOUT_MS, discoverClientExe, ensureBridge, forgetBridgeAttempts, launchClient } from '../src/doubao/bridge.js'
 
 const native = vi.hoisted(() => ({ execFile: vi.fn(), spawn: vi.fn(), existsSync: vi.fn(), delay: vi.fn() }))
 vi.mock('node:child_process', () => ({ execFile: native.execFile, spawn: native.spawn }))
@@ -72,7 +72,7 @@ test.each(nativeDialogs.flatMap(dialog => [
   native.execFile.mockImplementation((file, args, options, callback) => {
     if (file === command && args.some((arg: string) => arg.includes(marker))) {
       prompted = true
-      assert.equal(options.timeout, 30_000)
+      assert.equal(options.timeout, 120_000)
       return callback(Object.assign(new Error('confirmation timed out'), fields))
     }
     return original(file, args, options, callback)
@@ -80,7 +80,7 @@ test.each(nativeDialogs.flatMap(dialog => [
   await assert.rejects(launchClient(9444, platform, env), error => {
     assert.ok(error instanceof BridgeStartupError)
     assert.equal(error.code, 'BRIDGE_RESTART_REQUIRED')
-    assert.match(error.message, /30 秒内确认重启豆包/)
+    assert.match(error.message, /120 秒内确认重启豆包/)
     assert.match(error.message, /本轮未发送聊天请求/)
     assert.match(error.message, /完全退出豆包后重试/)
     return true
@@ -92,6 +92,25 @@ test.each(nativeDialogs.flatMap(dialog => [
   expect(native.existsSync).not.toHaveBeenCalled()
 })
 
+test('the restart confirmation timeout is configurable and reported in seconds', async () => {
+  running = true
+  const original = native.execFile.getMockImplementation()!
+  native.execFile.mockImplementation((file, args, options, callback) => {
+    if (file === 'osascript' && args[1]?.includes('display dialog')) {
+      assert.equal(options.timeout, 45_000)
+      return callback(Object.assign(new Error('confirmation timed out'), { killed: true }))
+    }
+    return original(file, args, options, callback)
+  })
+  await assert.rejects(launchClient(9444, 'darwin', env, { confirmTimeoutMs: 45_000 }), error => {
+    assert.ok(error instanceof BridgeStartupError)
+    assert.equal(error.code, 'BRIDGE_RESTART_REQUIRED')
+    assert.match(error.message, /45 秒内确认重启豆包/)
+    return true
+  })
+  assert.equal(DEFAULT_BRIDGE_CONFIRM_TIMEOUT_MS, 120_000)
+})
+
 test.each(nativeDialogs)('cancelling a pending $command confirmation preserves AbortError and leaves the client running', async ({ platform, command, marker }) => {
   running = true
   const controller = new AbortController()
@@ -99,7 +118,7 @@ test.each(nativeDialogs)('cancelling a pending $command confirmation preserves A
   let cancelPrompt!: () => void
   native.execFile.mockImplementation((file, args, options, callback) => {
     if (file === command && args.some((arg: string) => arg.includes(marker))) {
-      assert.equal(options.timeout, 30_000)
+      assert.equal(options.timeout, 120_000)
       cancelPrompt = () => {
         controller.abort()
         callback(Object.assign(new Error('confirmation cancelled'), { name: 'AbortError', killed: true }))
@@ -329,6 +348,7 @@ test('a running client without debugging asks with two explicit choices and manu
   await assert.rejects(launchClient(9444, 'darwin', env), error => error instanceof BridgeStartupError && error.code === 'BRIDGE_RESTART_REQUIRED' && error.message.includes('手动退出'))
   const dialog = commands().find(command => command.includes('display dialog'))!
   assert.ok(dialog.includes(restart)); assert.ok(dialog.includes(manual)); assert.ok(dialog.includes(`default button "${manual}"`))
+  assert.ok(dialog.includes('activate\nreturn button returned of (display dialog'))
   assert.equal(quits, 0)
   expect(native.spawn).not.toHaveBeenCalled()
 })
@@ -503,6 +523,7 @@ test('Windows native dialog offers the same two choices and defaults to manual e
   const dialog = commands().find(command => command.includes('ShowDialog'))!
   assert.ok(dialog.includes(restart)); assert.ok(dialog.includes(manual))
   assert.ok(dialog.includes('$form.AcceptButton = $manual'))
+  assert.ok(dialog.includes('$form.Add_Shown({$form.Activate()})'))
   assert.equal(quits, 0)
   expect(native.spawn).not.toHaveBeenCalled()
 })
