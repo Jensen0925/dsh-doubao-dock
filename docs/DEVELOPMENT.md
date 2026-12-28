@@ -14,7 +14,7 @@ pnpm install --frozen-lockfile
 pnpm check
 ```
 
-已核对 DeepSeek Harness `0.2.2-rc.5`、`0.3.0-rc.1`、`0.3.0-rc.2` 和 `0.3.0-rc.3` 的宿主接口。插件的可选 `@deepseek-ai/dsh-llm` peer 范围见 `package.json`。运行 [Harness `0.3.0-rc.3` CLI](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.3) 需要 Node.js `^24.22.3 || >=26.13.1`，单独构建和测试插件仍可使用上述 Node.js 22 版本。
+已核对 DeepSeek Harness `0.2.2-rc.5`、`0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3` 和 `0.4.0-rc.1` 的宿主接口。CI 插件安装检查包含这些版本。插件的可选 `@deepseek-ai/dsh-llm` peer 范围见 `package.json`。运行 [Harness `0.3.0-rc.3` CLI](https://github.com/deepseek-ai/deepseek-harness/releases/tag/dsh-v0.3.0-rc.3) 需要 Node.js `^24.22.3 || >=26.13.1`，单独构建和测试插件仍可使用上述 Node.js 22 版本。
 
 图片请求同时提供旧版的 `maxBytes` 和新版的 `maxImageBytes`、`imageTargetBytes`。三者沿用同一份单图预算，最多 20 MiB。上传时优先使用宿主编码后返回的宽高，缺省时沿用附件原始尺寸。
 
@@ -101,6 +101,6 @@ pnpm pack
 
 ## CI 与发行
 
-分支推送和 Pull Request 会在 Node.js 22/24 上运行 `pnpm check`、打包和归档检查，另有 Chrome UI 检查与 Harness 插件安装检查；浏览器启动、交接和清理的用例还在 Windows 上单独运行一遍。安装检查使用 `bowenliang123/dsh-plugin-checker`，分别在 Harness `0.2.2-rc.5`、`0.3.0-rc.1`、`0.3.0-rc.2` 和 `0.3.0-rc.3` 上运行。检查通过的 `.tgz` 与 `SHA256SUMS` 保存为工作流产物。
+分支推送和 Pull Request 会在 Node.js 22/24 上运行 `pnpm check`、打包和归档检查，另有 Chrome UI 检查与 Harness 插件安装检查；浏览器启动、交接和清理的用例还在 Windows 上单独运行一遍。安装检查使用 `bowenliang123/dsh-plugin-checker`，分别在 Harness `0.2.2-rc.5`、`0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3` 和 `0.4.0-rc.1` 上运行。检查通过的 `.tgz` 与 `SHA256SUMS` 保存为工作流产物。
 
 普通提交不升级版本，也不发布 npm。正式发行由维护者显式准备版本、推送匹配标签，工作流通过 npm Trusted Publishing（OIDC）发布；npm 发布成功后再重钉插件索引。维护者步骤以[发布与插件索引](../RELEASE.md)为准。

@@ -51,7 +51,7 @@ The check-in screenshot shows **20 demo credits** claimed per account without co
 
 Before installing, you need:
 
-- **DeepSeek Harness** with third-party bundle support. The current source has been checked against the host interfaces in `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2`, and `0.3.0-rc.3`. See the [compatibility notes (Chinese)](docs/DEVELOPMENT.md#环境准备).
+- **DeepSeek Harness** with third-party bundle support. The current source has been checked against the host interfaces in `0.2.2-rc.5`, `0.3.0-rc.1`, `0.3.0-rc.2`, `0.3.0-rc.3`, and `0.4.0-rc.1`. See the [compatibility notes (Chinese)](docs/DEVELOPMENT.md#环境准备).
 - A Doubao account with access to **Work mode**.
 - **Chrome or Edge on the computer running the plugin**, for sign-in in a separate window and check-in in headless mode.
 
@@ -86,7 +86,7 @@ https://github.com/Jensen0925/dsh-doubao-dock.git
 
 Git installations compile locally. If the host asks you to allow build scripts, allow them in the relevant profile and retry.
 
-**Offline package:** Download `dsh-doubao-dock-0.11.1.tgz` from [GitHub Releases](https://github.com/Jensen0925/dsh-doubao-dock/releases), verify it against `SHA256SUMS` from the same release, and install it through the host's local package installation entry.
+**Offline package:** Download `dsh-doubao-dock-0.11.2.tgz` from [GitHub Releases](https://github.com/Jensen0925/dsh-doubao-dock/releases), verify it against `SHA256SUMS` from the same release, and install it through the host's local package installation entry.
 
 **Custom index:** Harness versions supporting format 1 custom plugin indexes can add this project's index under **插件 → 发现 (Plugins → Discover)**:
 

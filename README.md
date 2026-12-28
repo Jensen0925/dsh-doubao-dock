@@ -51,7 +51,7 @@
 
 安装前请准备：
 
-- 支持第三方组合包（bundle）的 **DeepSeek Harness**。当前源码已核对 `0.2.2-rc.5`、`0.3.0-rc.1`、`0.3.0-rc.2` 和 `0.3.0-rc.3` 的宿主接口，详见[兼容说明](docs/DEVELOPMENT.md#环境准备)。
+- 支持第三方组合包（bundle）的 **DeepSeek Harness**。当前源码已核对 `0.2.2-rc.5`、`0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3` 和 `0.4.0-rc.1` 的宿主接口，详见[兼容说明](docs/DEVELOPMENT.md#环境准备)。
 - 可使用豆包 **「工作」模式** 的账号。
 - 与插件运行在同一台电脑上的 **Chrome、Edge 或 Chromium**，用于独立窗口登录和无界面签到。
 
@@ -86,7 +86,7 @@ https://github.com/Jensen0925/dsh-doubao-dock.git
 
 Git 安装会在本机编译。若宿主提示需要允许构建脚本，在对应 profile 中允许后重试。
 
-**离线安装**：从 [GitHub Releases](https://github.com/Jensen0925/dsh-doubao-dock/releases) 下载 `dsh-doubao-dock-0.11.1.tgz`，核对同次发布的 `SHA256SUMS`，再通过宿主支持的本地安装入口安装。
+**离线安装**：从 [GitHub Releases](https://github.com/Jensen0925/dsh-doubao-dock/releases) 下载 `dsh-doubao-dock-0.11.2.tgz`，核对同次发布的 `SHA256SUMS`，再通过宿主支持的本地安装入口安装。
 
 **自定义索引**：支持格式 1 自定义插件索引的 Harness 版本，可在「插件 → 发现」添加本项目维护的索引源：
 
