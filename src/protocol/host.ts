@@ -19,7 +19,7 @@ export class FallbackLlmAdapter {
 const packageName = '@deepseek-ai/dsh-llm'
 let base: new () => object = FallbackLlmAdapter
 let attribution = (): Record<string, string> => ({
-  'user-agent': 'deepseek-harness (+https://github.com/deepseek-ai/deepseek-harness) dsh-doubao-dock/0.11.2',
+  'user-agent': 'deepseek-harness (+https://github.com/deepseek-ai/deepseek-harness) dsh-doubao-dock/0.12.0',
 })
 try {
   const host = await import(packageName) as Record<string, unknown>
