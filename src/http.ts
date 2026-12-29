@@ -48,11 +48,11 @@ export function handleHttp(service:DockService, req:IncomingMessage, res:ServerR
       guardOrigin(req)
       signal.throwIfAborted()
       const path=new URL(req.url || '/', 'http://localhost').pathname.slice(ROUTE_PREFIX.length)
-      const limit=path==='/accounts/import-file'?ACCOUNT_IMPORT_MAX_BYTES:path==='/models/save'?MAX_MODEL_BODY:MAX_BODY
+      const limit=(path==='/studio/run'||path==='/studio/web')?28*1024*1024:path==='/accounts/import-file'?ACCOUNT_IMPORT_MAX_BYTES:path==='/models/save'?MAX_MODEL_BODY:MAX_BODY
       const result=await service.dispatch(req.method || 'GET',path,req.method==='POST'?await readBody(req,limit):{},{signal})
       if(!res.destroyed){res.statusCode=200;res.end(JSON.stringify(result))}
     } catch(error) {if(!res.destroyed){const safe=publicError(error);res.statusCode=safe.status;res.end(JSON.stringify({ok:false,error:safe.error,code:safe.code}))}}
     finally{req.removeListener('aborted',aborted);res.removeListener?.('close',disconnected)}
   })()
 }
-export const ROUTES=['/state','/diagnostics','/login/start','/login/status','/login/cancel','/login/confirm','/conversations/transfer','/accounts/verify','/accounts/import','/accounts/export','/accounts/import-file','/quota','/quota/refresh','/quotas/refresh','/checkin','/checkin/status','/checkin/all','/checkin/settings','/accounts/save','/accounts/activate','/accounts/auto-switch','/accounts/remove','/accounts/check','/work-timeouts','/models/save','/models/discover','/models/test','/activities/clear'] as const
+export const ROUTES=['/state','/diagnostics','/studio/run','/studio/share','/studio/gallery','/studio/web','/login/start','/login/status','/login/cancel','/login/confirm','/conversations/transfer','/confirmations/list','/confirmations/answer','/accounts/verify','/accounts/import','/accounts/export','/accounts/import-file','/quota','/quota/warning','/quota/refresh','/quotas/refresh','/checkin','/checkin/status','/checkin/all','/checkin/settings','/accounts/save','/accounts/activate','/accounts/auto-switch','/accounts/remove','/accounts/check','/work-timeouts','/models/save','/models/discover','/models/test','/activities/clear'] as const

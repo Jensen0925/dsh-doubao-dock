@@ -80,9 +80,9 @@ export class HistoryTransferGate {
     this.onChange?.()
   }
 
-  list(): PublicTransferRequest[] {
+  list(sessionId?: string): PublicTransferRequest[] {
     this.prune()
-    return [...this.requests.values()].sort((a, b) => a.createdAt - b.createdAt).map(request => ({
+    return [...this.requests.values()].filter(r => sessionId === undefined || r.sessionId === sessionId).sort((a, b) => a.createdAt - b.createdAt).map(request => ({
       id: request.id,
       fromAccountId: request.fromAccountId,
       toAccountId: request.toAccountId,

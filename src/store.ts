@@ -51,7 +51,7 @@ function readModelProfiles(value:unknown,ids:Set<string>,recovery:RecoveryAccoun
   if(entries.some(([id])=>!owners.has(id)))throw new InputError('账号模型配置无效')
   return Object.fromEntries(entries.map(([id,models])=>[id,validateModels(models)]))
 }
-function empty():DockState{return{version:2,accounts:[],activeAccountId:null,autoSwitch:false,accountPoolIds:[],models:[],modelRevision:0,workTimeouts:{...DEFAULT_WORK_TIMEOUTS},requestBarriers:{},requestIntents:{},activities:[],health:{},quota:{},autoCheckin:false,checkins:{},checkinChecks:{}}}
+function empty():DockState{return{version:2,accounts:[],activeAccountId:null,autoSwitch:false,accountPoolIds:[],models:[],modelRevision:0,workTimeouts:{...DEFAULT_WORK_TIMEOUTS},requestBarriers:{},requestIntents:{},activities:[],health:{},quota:{},autoCheckin:false,creditWarning:null,checkins:{},checkinChecks:{}}}
 export function requestBarrierKey(account:Pick<Account,'id'|'identity'>):string{return createHash('sha256').update(JSON.stringify(account.identity?.userId?['user',account.identity.userId]:['account',account.id])).digest('hex')}
 export class RequestIntentPendingError extends Error {
   readonly code='GENERATION_UNCONFIRMED'
@@ -101,6 +101,7 @@ export class DockStore {
         this.data.accountPoolIds=Array.isArray(raw.accountPoolIds)?[...new Set(raw.accountPoolIds.filter((id):id is string=>typeof id==='string'&&accounts.some(account=>account.id===id)))]:[]
         this.data.autoSwitch=raw.autoSwitch===true&&this.data.accountPoolIds.length>0
         this.data.autoCheckin=raw.autoCheckin===true
+        if(typeof raw.creditWarning==='number'&&Number.isSafeInteger(raw.creditWarning)&&raw.creditWarning>=0&&raw.creditWarning<=1_000_000_000)this.data.creditWarning=raw.creditWarning
         if(raw.health&&typeof raw.health==='object'&&!Array.isArray(raw.health))for(const account of accounts){const health=readHealth((raw.health as Record<string,unknown>)[account.id]);if(health)this.data.health[account.id]=health}
         if(raw.quota&&typeof raw.quota==='object'&&!Array.isArray(raw.quota))for(const account of accounts){const quota=readQuota((raw.quota as Record<string,unknown>)[account.id]);if(quota)this.data.quota[account.id]=quota}
         if(raw.checkins&&typeof raw.checkins==='object'&&!Array.isArray(raw.checkins))for(const account of accounts){const status=readCheckin((raw.checkins as Record<string,unknown>)[account.id]);if(status)this.data.checkins[account.id]=status}

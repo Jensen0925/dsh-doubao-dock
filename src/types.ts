@@ -30,6 +30,9 @@ export interface Account {
 export interface ModelConfig {
   id: string
   name: string
+  displayName?: string
+  pinned?: boolean
+  order?: number
   modelItemKey: string
   mode: 'work'
   source: 'remote' | 'fallback' | 'manual'
@@ -138,6 +141,7 @@ export interface DockState {
   health: Record<string, Health>
   quota: Record<string, QuotaSummary>
   autoCheckin: boolean
+  creditWarning: number | null
   checkins: Record<string, CheckinStatus>
   checkinChecks: Record<string, CheckinCheck>
 }

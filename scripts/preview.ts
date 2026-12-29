@@ -65,10 +65,10 @@ const slots={
   inject(name,fn){return fn()},
   entries(name){return name==='sidebar.settings'?[{store:settingsStore}]:[]},
   register(meta,Component){
-    const target=meta.name==='settings.section'?'root':meta.name==='conversation.input.right'?'preview-composer-slot':null;
+    const target=meta.name==='settings.section'?'root':meta.name==='conversation.input.right'?'preview-composer-slot':meta.name==='conversation.input.dock'?'preview-confirmation':null;
     if(!target||mounts.has(target))return()=>{};
     const mount=createRoot(document.getElementById(target));mounts.set(target,mount);
-    const props={...meta.inject?.(),useProjection:()=>({next:{provider:'doubao'}})};
+    const props={...meta.inject?.(),sessionId:new URLSearchParams(location.search).has('confirmation')?'preview-session':undefined,useProjection:()=>({next:{provider:'doubao'}})};
     mount.render(React.createElement(Component,props));
     return()=>{mount.unmount();mounts.delete(target)};
   }
@@ -136,7 +136,7 @@ html[data-theme] .preview-composer-box{min-height:135px;border:1px solid var(--d
 html[data-theme] #root{width:calc(100% - 24px);padding:16px;margin-bottom:20px;border-radius:12px}
 html[data-theme] .preview-composer{width:calc(100% - 32px);padding:0}
 .dbd-prototype-foot{flex-wrap:wrap;font-size:10px}}
-</style></head><body><div class="preview-bar"><span><b>DEEPSEEK HARNESS</b>　/　插件开发预览　${demo?'· 演示数据，不会调用真实模型':'· 本地独立数据，测试模型可能消耗豆包工作额度'}</span><div class="preview-controls"><button id="theme" type="button">切换主题 ◐</button></div></div><main id="root"></main><section class="preview-composer" aria-label="输入框插件预览"><h2>输入框插件预览</h2><p class="preview-composer-note">同一份 conversation.input.right 插槽组件 · ${demo?'演示数据，不会发送真实消息':'本机开发数据，仅用于查看账号入口'}</p><div class="preview-composer-box"><div class="preview-composer-placeholder">发送消息或创建任务…</div><div class="preview-composer-controls"><div id="preview-composer-slot"></div><span class="preview-model">豆包工作 · 输入框示意</span></div></div></section><script src="/runtime.js"></script><script src="/client.js"></script><script>document.getElementById('theme').onclick=()=>{const dark=document.documentElement.classList.toggle('dark');document.documentElement.dataset.theme=dark?'dark':'light';document.documentElement.style.colorScheme=dark?'dark':'light'};</script></body></html>`
+</style></head><body><div class="preview-bar"><span><b>DEEPSEEK HARNESS</b>　/　插件开发预览　${demo?'· 演示数据，不会调用真实模型':'· 本地独立数据，测试模型可能消耗豆包工作额度'}</span><div class="preview-controls"><button id="theme" type="button">切换主题 ◐</button></div></div><main id="root"></main><section class="preview-composer" aria-label="输入框插件预览"><h2>输入框插件预览</h2><p class="preview-composer-note">账号入口与待处理事项 · ${demo?'演示数据，不会发送真实消息':'本机开发数据，仅用于查看账号入口'}</p><div id="preview-confirmation"></div><div class="preview-composer-box"><div class="preview-composer-placeholder">发送消息或创建任务…</div><div class="preview-composer-controls"><div id="preview-composer-slot"></div><span class="preview-model">豆包工作 · 输入框示意</span></div></div></section><script src="/runtime.js"></script><script src="/client.js"></script><script>document.getElementById('theme').onclick=()=>{const dark=document.documentElement.classList.toggle('dark');document.documentElement.dataset.theme=dark?'dark':'light';document.documentElement.style.colorScheme=dark?'dark':'light'};</script></body></html>`
 const server=createServer((req,res)=>{
   const path=new URL(req.url || '/', 'http://localhost').pathname
   if(path.startsWith(ROUTE_PREFIX+'/')){void handleHttp(service,req,res);return}

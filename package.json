@@ -75,7 +75,7 @@
     "check": "pnpm typecheck && pnpm test && pnpm build && pnpm check:release && pnpm check:package",
     "prepack": "npm run build && npm run check:release && npm run check:package",
     "test:theme": "node scripts/smoke-theme.mjs",
-    "test:ui": "pnpm test:theme && node scripts/smoke-ui.mjs",
+    "test:ui": "pnpm test:theme && node scripts/smoke-ui.mjs && node --import tsx scripts/smoke-studio.ts",
     "test:bridge": "node --import tsx scripts/smoke-bridge-credentials.mjs",
     "screenshots:market": "node scripts/capture-market.mjs",
     "bench": "node --import tsx scripts/bench-stream.ts && node --import tsx scripts/bench-conversations.ts && node --import tsx scripts/bench-store.ts && node scripts/bench-client.mjs",
@@ -84,7 +84,9 @@
     "bridge:uninstall": "sh scripts/uninstall-bridge-agent.sh"
   },
   "dependencies": {
-    "@deepseek-ai/schemastery": "3.19.0"
+    "@deepseek-ai/schemastery": "3.19.0",
+    "fflate": "0.8.2",
+    "playwright-core": "1.65.1"
   },
   "devDependencies": {
     "@playwright/test": "^1.56.0",

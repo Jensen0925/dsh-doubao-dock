@@ -1,5 +1,6 @@
 /** Native Harness adapter for the Doubao subscription account's Work mode. */
 import { createHash, randomUUID } from 'node:crypto'
+import type { WorkConfirmations } from './work-confirmations.js'
 import type { Account, ModelConfig } from './types.js'
 import { DOUBAO_PROMPT_MAX_BYTES, DoubaoClient, DoubaoError, WorkRequestError, type DoubaoClientOptions, type WorkInputImage } from './doubao/client.js'
 import { mergeImage, type DoubaoImage } from './doubao/protocol.js'
@@ -59,6 +60,8 @@ export interface AdapterDeps {
   conversations?: ConversationStore
   /** Optional live confirmation gate. Older/offline adapters retain prior behavior when omitted. */
   historyTransfers?: Pick<HistoryTransferGate, 'authorize'>
+  confirmations?: Pick<WorkConfirmations, 'wait'>
+  onGenerated?: (account: Account, prompt: string, images: DoubaoImage[]) => void
   /** Compatibility hook for adapters that do not expose profile identity. */
   isManuallySelectedAccount?: (account: Account) => boolean
   project?: () => { projectId: string; projectName?: string } | undefined
@@ -266,7 +269,7 @@ function modelInfo(provider: string, model: ModelConfig): Record<string, unknown
     { id: '3', name: '低', level: 3 }, { id: '4', name: '中', level: 4 }, { id: '5', name: '高', level: 5 },
   ]
   return {
-    provider, id: model.id, name: model.name, inputModalities: model.images ? ['text', 'image'] : ['text'],
+    provider, id: model.id, name: model.displayName || model.name, inputModalities: model.images ? ['text', 'image'] : ['text'],
     context: { contextWindow: model.contextWindow }, defaultMaxTokens: model.maxTokens,
     ...(model.badge || requiresSubscription(model) ? { description: [model.badge, requiresSubscription(model) ? '订阅专享' : ''].filter(Boolean).join(' · ') } : {}),
     ...(model.reasoning ? { reasoning: { efforts: levels.map(level => ({ id: level.id, name: level.name })), defaultEffort: levels.find(level => level.id === model.defaultReasoningEffort)?.id ?? levels.at(-1)?.id } } : {}),
@@ -632,7 +635,9 @@ export class DoubaoAdapter extends LlmAdapterBase {
               conversation = { ...cursor, requestMode }
               if (!generatedInternally) this.conversations.set(sessionId, current, conversation)
             }
-            for await (const event of client.streamWorkChat(prompt, { model, reasoningEffort, requestMode, requestKind: compaction ? 'compaction' : 'harness', declaredTools: tools, ...(uploadedImages.length ? { images: uploadedImages } : {}), ...(imageTurn ? { skill: 'imageGen' as const } : {}), ...(project ? { project } : {}), signal: options.signal, onProgress: markProgress, ...(conversation ? { conversation, clearContext: !incremental } : {}) })) {
+            for await (const event of client.streamWorkChat(prompt, { model, reasoningEffort, requestMode, requestKind: compaction ? 'compaction' : 'harness', declaredTools: tools, ...(uploadedImages.length ? { images: uploadedImages } : {}), ...(imageTurn ? { skill: 'imageGen' as const } : {}), ...(project ? { project } : {}), signal: options.signal, onProgress: markProgress,
+              waitForUser: sessionId && this.deps.confirmations && !options.purpose ? (notice, signal) => this.deps.confirmations!.wait(sessionId, current.id, notice, signal) : undefined,
+              ...(conversation ? { conversation, clearContext: !incremental } : {}) })) {
               if (sessionId && event.conversation) {
                 const { context: _upstreamContext, ...cursor } = event.conversation
                 conversation = { ...(conversation?.conversationId === cursor.conversationId ? conversation : {}), ...cursor, requestMode }
@@ -777,6 +782,7 @@ export class DoubaoAdapter extends LlmAdapterBase {
           }
           if (!imageEnded) throw new DoubaoError('豆包生图响应未完成，未自动重试或转用第三方服务。', 'STREAM_CLOSED', 502)
           if (!generated.length) throw new DoubaoError('豆包未返回生成图片，未自动重试或转用第三方服务。', 'EMPTY_IMAGE_RESPONSE', 502)
+          this.deps.onGenerated?.(current, args.prompt.trim(), generated)
           const result = generated.map(image => `![生成图片](${image.url})`).join('\n\n')
           if (textBlock?.text && !textBlock.text.endsWith('\n\n')) yield* emitText(textBlock.text.endsWith('\n') ? '\n' : '\n\n')
           yield* emitText(result + '\n\n')
@@ -792,6 +798,7 @@ export class DoubaoAdapter extends LlmAdapterBase {
         break
       }
       if (!compaction && images.length) {
+        if (imageTurn && latestUser) this.deps.onGenerated?.(current, flatten(latestUser.content), images)
         // Finish buffered prose before separating images into Markdown paragraphs.
         if (textBlock?.text && !textBlock.text.endsWith('\n\n')) yield* emitText(textBlock.text.endsWith('\n') ? '\n' : '\n\n')
         yield* emitText(images.map(image => `![生成图片](${image.url})`).join('\n\n'))

@@ -148,3 +148,27 @@ test('invalid or orphaned account catalogs cannot displace a saved empty profile
   assert.deepEqual(store.snapshot(), previous)
   assert.deepEqual(new DockStore(store.directory).snapshot(), previous)
 })
+
+test('presentation preferences survive a refreshed catalog without replacing upstream names or keys', async t => {
+  const extra = { ...model, name: 'Other', id: 'other', modelItemKey: '100' }
+  const f = fixture(t, { rows: () => [{ ...model, name: 'Updated' }, extra] })
+  await f.service.dispatch('POST', '/models/save', { expectedRevision: f.service.state().modelRevision, models: [
+    { ...model, order: 1, displayName: '日常', tools: true, maxTokens: 3072 }, { ...extra, pinned: true, order: 0 },
+  ] })
+  await f.service.dispatch('POST', '/models/discover')
+  const models = f.service.getModels()
+  assert.deepEqual(models.map(m => m.id), ['other', model.id, 'image-gen'])
+  assert.equal(models[0].pinned, true)
+  assert.equal(models[1].displayName, '日常')
+  assert.equal(models[1].name, 'Updated')
+  assert.equal(models[1].tools, true)
+  assert.equal(models[1].maxTokens, 3072)
+  const { createDoubaoAdapter } = await import('../src/adapter.js')
+  const adapter = createDoubaoAdapter({ getModels: () => models, getAccount: () => f.store.account() })
+  const listing = await adapter.listModels('doubao')
+  assert.equal(listing[1].name, '日常')
+  assert.equal(listing[1].id, model.id)
+  for (const patch of [{displayName:' '.repeat(5)}, {pinned:1}, {order:-1}]) {
+    await assert.rejects(f.service.dispatch('POST', '/models/save', { expectedRevision:f.service.state().modelRevision, models:[{...model,...patch}] }))
+  }
+})

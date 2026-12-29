@@ -142,7 +142,9 @@ Account rows show credits and check-in results; click a balance to expand its al
 
 ### Model settings and tests
 
-Use **模型 (Models)** to search by name or key, use the **仅显示已启用 (Enabled only)** switch to show all or only enabled models, and review the credit multipliers returned by the catalog.
+Search by model name, alias, ID or key. Filter by credit multiplier, image input, reasoning support, tools or pinned status. Enable or disable the matching models and save the draft. The main batch test covers all enabled text models. The filtered test covers only enabled text models in the current results.
+
+Expand **高级 (Advanced)** to edit a display alias, default output budget (1–8192), tool access and pinned status. Drag the sorting handle or use the move buttons to reorder models within a group. Aliases preserve model IDs and subscription requirements. Disabling tools on an ordinary model also disables its built-in image generation tool.
 
 | Setting | What it does |
 | --- | --- |
@@ -193,7 +195,19 @@ Version `0.5.0` adds these capabilities:
 - **Rejected continuations:** An existing continuation rejected with `710020202` can be retried once in a fresh conversation using the full history, only before any text, reasoning, image, or tool event arrives. The reconstructed prompt must also fit the byte bound. Failed retries and requests that have produced output are not replayed again.
 - **Repetitive reasoning:** A sustained-repetition guard stops forwarding reasoning while allowing upstream generation, text, and tool handoff to continue. Set `DOUBAO_DOCK_THINKING_GUARD=0` to disable it. Prefix-based cumulative-snapshot inference is not included; ordinary deltas are preserved.
 
+### Optional review and creation APIs
+
+On hosts with subagents and tools, set `enableReviewer` to `true` to register `doubao_dock_review`. It is off by default. Other models can then delegate a text task to the current Doubao account, consuming Work credits. The reviewer receives only the delegated text and has no parent history or tools.
+
+Local management APIs provide creation tasks, shared conversation imports, web drafts and a gallery. These have no separate settings tab. Send web drafts manually in the Doubao window and check results in the original conversation.
+
+The gallery is off by default. When enabled, it stores generated images and prompts under `gallery/` in the configuration directory, up to 100 images and 256 MiB per account. Disabling it keeps existing items. **Account backups exclude artwork.** Removing an account with saved images requires separate confirmation of permanent deletion. Cancel and copy `gallery/` first to keep your work.
+
 ### Credits in a conversation
+
+Use **账号 → 积分预警** to set a low balance threshold. The account row and popover use the latest known balance. A warning also appears by the composer for the selected account. Zero warns when credits run out. Clear and save the field to disable warnings. A countdown appears when Doubao supplies a reset time. Alerts never switch accounts or block requests.
+
+[dsh-context](https://github.com/bowenliang123/dsh-context) can show context analysis and usage estimates across sessions. Doubao Dock does not report billed token counts to Harness. Estimated tokens and model multipliers cannot establish actual credits charged.
 
 The entry to the right of the message input shows the current account's credits only when a model provided by Doubao Dock is selected. It stays hidden for other providers or when the model selection is unknown. Open it to view cached balances across accounts, refresh the current account, switch manually, or open settings. Promotional credits explicitly reported as expiring within the next **seven days** are shown separately. Unavailable balances appear as `—`.
 
@@ -230,7 +244,7 @@ Records preserve account-name snapshots after an account is renamed or removed. 
 - **Supported:** Text workflows, image input for ordinary models, Seedream image generation, streaming replies, visible reasoning, and Harness tool handoff. Enable image input on the Models page only when the model itself supports it; the current Doubao catalog does not provide complete image capability metadata, so the plugin does not enable it for every model. Harness handles tool execution and approval; the plugin passes requests and results for tools declared in the current turn.
 - **Unavailable:** Doubao client CUA and cloud computers.
 - **Clarifying questions:** When Doubao asks for more information, the questions and their option labels come back as this turn's reply and the turn ends instead of waiting out a timeout. Reply in Harness to send the information to the same Doubao conversation; if that conversation keeps waiting on an interaction in the Doubao client, answer there.
-- **Confirmations in the Doubao client:** When Doubao's agent asks for an operation or permission confirmation with a work card, or waits on an approval quick reply, the turn fails at once. The plugin cannot press the official button or bring that confirmation into Harness. Handle it in the matching Doubao client conversation, then start again.
+- **Approval cards.** In compatible Harness composers, handle the pending operation in the official Doubao client, then select **已在豆包处理，继续** to resume reading the original response. The plugin never submits an upstream approval or automatically replays the message. You can stop the turn at any time. If Doubao does not confirm a stop during an interactive wait, new requests on that account pause. Check the official client and reverify the account before retrying. Each card expires after five minutes or at the overall request deadline, whichever comes first. If the composer is unavailable, a card lacks a usable ID, or the stream closes, check the client before retrying manually. Cross-account history transfer is a separate, one-use choice in the composer or settings. It still requires a manual retry.
 - **Multiple accounts** support manual switching in both the plugin and Doubao. Check the destination account before sharing conversation history. The plugin never switches desktop accounts in the background.
 - **Check-in** supports manual claims and opt-in automatic check-in, which requires the host to be running. Choose **检查状态 (Check status)** for unconfirmed results. Follow any verification prompts on the official page.
 - **Locally stored login credentials:** Version `0.5.0` seals saved sessions; exported account backups remain plaintext, and old state or recovery backups may also contain plaintext credentials. Conversation requests are sent to Doubao and create cloud conversations. See [Security](SECURITY.md) for permissions and data handling boundaries.

@@ -43,7 +43,7 @@ test('registers the settings section and composer credit chip, then removes its 
   assert.deepEqual(Array.from(exported.inject), ['slots'])
   assert.equal(registrations[0].entry.id, 'dsh-doubao-dock')
   assert.equal(registrations[0].component, exported.__test.SettingsPage)
-  assert.deepEqual(slots, ['settings.section', 'settings.section.icon', 'conversation.input.right'])
+  assert.deepEqual(slots, ['settings.section', 'settings.section.icon', 'conversation.input.dock', 'conversation.input.right'])
   assert.ok(registrations.some((registration) => registration.entry.id === 'dsh-doubao-dock-credits' && registration.component === exported.__test.ComposerAccountChip))
   assert.equal(styles.size, 1)
   disposers.reverse().forEach((dispose) => dispose?.())
@@ -291,6 +291,45 @@ function pageHarness(reply, initial, renderEntry, options = {}) {
   }
 }
 const workState = () => ({ ok: true, version: '0.1.0', provider: 'doubao', accounts: [], activeAccountId: null, models: [], activities: [], autoSwitch: false, accountPoolIds: [], checkinEnabled: false, autoCheckin: false, checkinTimezone: 'Asia/Shanghai', configDir: '/example', login: { state: 'idle' } })
+
+test('the settings header links to the Doubao Dock repository for starring', async () => {
+  const app = pageHarness(async () => workState())
+  onTestFinished(() => app.unmount())
+  await app.flush()
+  const header = app.find(node => node.type === 'header')
+  const link = header.props.children.find(node => node.type === 'a' && app.textOf(node) === '点个 Star')
+  assert.ok(link)
+  assert.equal(link.props.href, 'https://github.com/Jensen0925/dsh-doubao-dock')
+  assert.equal(link.props.title, link.props.href)
+  assert.equal(link.props.target, '_blank')
+  assert.equal(link.props.rel, 'noopener noreferrer')
+  assert.deepEqual(link.props.children.map(child => child.props?.name ?? child), ['github', '点个 Star', 'star'])
+})
+
+test('settings keep four tabs even when an older server advertises studio', async () => {
+  const app = pageHarness(async () => ({ ...workState(), studio: true }))
+  onTestFinished(() => app.unmount())
+  await app.flush()
+  const tabs = app.find(node => node.props?.role === 'tablist')
+  assert.deepEqual(tabs.props.children.map(tab => tab.props.id), [
+    'dbd-tab-accounts', 'dbd-tab-models', 'dbd-tab-activities', 'dbd-tab-diagnostics',
+  ])
+  assert.equal(app.find(node => node.type?.name === 'Studio'), undefined)
+})
+
+test('settings show the plugin version only in diagnostics', async () => {
+  const state = workState()
+  const app = pageHarness(async () => state)
+  onTestFinished(() => app.unmount())
+  await app.flush()
+  assert.equal(app.text.includes(state.version), false)
+  await app.clickTab('诊断')
+  const heading = app.find(node => node.type === 'h2' && app.textOf(node) === '状态与诊断')
+  assert.ok(heading)
+  const row = app.find(node => node.props?.children?.[0] === heading)
+  assert.equal(app.textOf(row.props.children[1]), 'v' + state.version)
+  assert.equal(app.text.split(state.version).length, 2)
+})
 
 test.each([false, true])('unavailable credentials leave login usable and explain recovery backup state: %s', async pendingBackup => {
   const state = { ...workState(), credentialRecovery: { accountCount: 2, accounts: [{ id: 'a', label: 'Unavailable' }], backupFiles: [], pendingBackup } }
@@ -4137,4 +4176,114 @@ test('first-use guide checks the connection after an explicitly confirmed deskto
   app.button('验证首个文本模型').props.onClick(); await app.flush()
   assert.deepEqual(calls[2], { path: '/models/test', body: { id: model.id } })
   assert.equal(app.find(node => node.props?.['aria-label'] === '首次使用引导'), undefined)
+})
+
+test('a filtered text test and batch edit affect only matching rows, and advanced edits keep the original model key', async () => {
+  const state = loggedInModels([{ ...model, id:'a', badge:'0.5x' }, { ...model, id:'b', name:'Other', modelItemKey:'other', images:true, badge:'0.1x' }])
+  const requests = []
+  const app = modelPageHarness(state, (path, options) => {
+    const data = JSON.parse(options.body)
+    requests.push({path, data})
+    if (path === '/models/test') return { ok:true, latencyMs:33 }
+    if (path === '/models/save') { state.models = data.models; return {ok:true, modelRevision:1} }
+    throw new Error(path)
+  })
+  onTestFinished(() => app.unmount())
+  await app.flush(); await app.clickTab('模型')
+  const control = label => app.find(node => node.props?.['aria-label'] === label)
+  const change = async (label,value) => { control(label).props.onChange({ target:{ value, checked:value } }); await app.flush() }
+  await change('按积分倍率筛选', '0.1')
+  await app.button('测试匹配项（1）').props.onClick(); await app.flush()
+  assert.deepEqual(requests.filter(r => r.path === '/models/test').map(r => r.data.id), ['b'])
+  await change('按积分倍率筛选', 'all')
+  await change('按能力筛选', 'images')
+  app.button('停用匹配项').props.onClick(); await app.flush()
+  assert.equal(control('启用 Other').props.checked, false)
+  app.button('启用匹配项').props.onClick(); await app.flush()
+  await change('按能力筛选','all')
+  control('高级设置 — Other').props.onClick(); await app.flush()
+  await change('显示名称 — Other','轻量')
+  await change('工具调用 — Other',false)
+  await change('默认输出 — Other','2048')
+  app.button('置顶').props.onClick(); await app.flush()
+  await app.button('保存模型配置').props.onClick(); await app.flush()
+  assert.deepEqual(state.models.map(item=>item.id), ['b','a'])
+  assert.equal(state.models[0].pinned, true)
+  assert.equal(state.models[0].displayName, '轻量')
+  assert.equal(state.models[0].name, 'Other')
+  assert.equal(state.models[0].maxTokens, 2048)
+  assert.equal(state.models[0].tools, false)
+  assert.equal(state.models[1].enabled, true)
+})
+
+test('editing the credit warning is explicit and leaves check-in untouched', async () => {
+  const state = { ...manualCheckinState(), creditWarning:null }
+  const app = pageHarness(async (path, options) => {
+    if (path === '/quota') return {ok:true, accountId:'a', quota:state.accounts[0].quota}
+    if (path === '/quota/warning') state.creditWarning=JSON.parse(options.body).limit
+    return structuredClone(state)
+  })
+  onTestFinished(() => app.unmount())
+  await app.flush()
+  const change = async (label,value) => { app.find(node => node.props?.['aria-label'] === label).props.onChange({target:{value,checked:value}}); await app.flush() }
+  await change('积分警戒线','20')
+  await app.button('保存预警').props.onClick(); await app.flush()
+  assert.equal(state.creditWarning,20)
+  assert.match(quotaText(app,'a'), /余额低/)
+  assert.doesNotMatch(quotaText(app,'b'), /余额低/)
+  await change('积分警戒线','')
+  await app.button('保存预警').props.onClick(); await app.flush()
+  assert.equal(state.creditWarning,null)
+  assert.equal(app.requests.some(row => row.path.startsWith('/checkin')),false)
+})
+
+test('composer only acknowledges official handling for the visible session, and drops stale cards on navigation', async () => {
+  let sessionId='first'
+  const answers=[]
+  const app = pageHarness(async (path, options) => {
+    const data=JSON.parse(options.body)
+    if(path==='/confirmations/list')return{cards:data.sessionId==='first'?[{id:'one',label:'确认操作',title:'核对目标文件',expiresAt:new Date(Date.now()+50000).toISOString()}]:[]}
+    assert.equal(path,'/confirmations/answer')
+    answers.push(data)
+    return {ok:true}
+  },null,ui=>ui.ConfirmationDock({sessionId,useProjection:()=>({next:{provider:'doubao'}})}))
+  onTestFinished(()=>app.unmount())
+  await app.flush()
+  assert.match(app.text,/核对目标文件/)
+  assert.equal(app.button('允许本次'),undefined)
+  const answer=app.button('已在豆包处理，继续').props.onClick
+  await Promise.all([answer(),answer()]);await app.flush()
+  assert.deepEqual(answers,[{sessionId:'first',id:'one',action:'handled'}])
+  sessionId='second';app.rerender();await app.flush()
+  assert.equal(app.text,'')
+})
+
+test('zero balances and unavailable reset times stay distinct', () => {
+  const { lowCredit,resetLabel }=load().exported.__test
+  assert.equal(lowCredit(0,0), true)
+  assert.equal(lowCredit(undefined,20), false)
+  assert.equal(lowCredit(10,null), false)
+  assert.equal(resetLabel('invalid'), '')
+  assert.match(resetLabel('2026-12-01T12:00:00Z', Date.parse('2026-12-01T09:30:00Z')), /2 小时 30 分钟后重置/)
+})
+
+test.each([true, false])('removing an account with artwork needs a separate deletion confirmation (%s)', async confirmDeletion => {
+  const state = { ...manualCheckinState(), checkinEnabled: false }
+  const removals = []
+  const app = pageHarness(async (path, options) => {
+    if (path === '/state') return structuredClone(state)
+    if (path === '/quota') return { accountId: 'a', quota: { available: 20, windows: [] } }
+    assert.equal(path, '/accounts/remove')
+    const body = JSON.parse(options.body)
+    removals.push(body)
+    if (!body.deleteGallery) return Response.json({ ok: false, code: 'GALLERY_DELETE_CONFIRMATION_REQUIRED' }, { status: 409 })
+    return { ok: true }
+  }, null, undefined, { confirm: message => !message.includes('永久删除') || confirmDeletion })
+  onTestFinished(() => app.unmount())
+  await app.flush()
+  app.find(node => node.props?.['aria-label'] === '移除账号 主账号').props.onClick()
+  await app.flush()
+  assert.equal(app.confirmations.length, 2)
+  assert.match(app.confirmations[1], /永久删除.*作品.*收藏.*无法撤销.*备份/)
+  assert.deepEqual(removals, confirmDeletion ? [{ id: 'a' }, { id: 'a', deleteGallery: true }] : [{ id: 'a' }])
 })

@@ -1,3 +1,4 @@
+import { WorkConfirmations } from '../src/work-confirmations.js'
 import assert from 'node:assert/strict'
 import { test } from 'vitest'
 import { DoubaoClient, type WorkGenerationLifecycle, type WorkGenerationOutcome, type WorkStreamEvent } from '../src/doubao/client.js'
@@ -435,4 +436,123 @@ test('a real STREAM_CHUNK patch_op local-computer confirmation fails and stops t
   const client = instance(ack + chunkPatch([liveConfirmation]), stops)
   await assert.rejects(async () => collect(client.streamWorkChat('打开计算器', options)), error => rejectsWith(error, 'USER_CONFIRMATION_REQUIRED', '确认操作或授权'))
   assert.deepEqual(stops, [PATHS.breakStream])
+})
+
+test('explicitly handled official cards resume the same stream once, without submitting an upstream action', async () => {
+  const stops: string[] = [], seen: unknown[] = []
+  const notice = { block_type:10080, block_id:'pending', content:{ quick_reply_block:{
+    status:1, scene:8, decision_context:{environment:{ title:'本机' }, title:'核对操作', privateValue:'do-not-relay'},
+    items:[{text:'选择', payload:'do-not-relay'}],
+  } } }
+  const answer = frame('STREAM_CHUNK', { block_type:10000, block_id:'answer', content:{text_block:{text:'处理完成'}} })
+  const client = instance(ack + chunkPatch([notice, {...notice, block_id:'pending-2'}]) + chunkPatch([notice]) + answer + end, stops)
+  const result = await collect(client.streamWorkChat('测试', {...options, waitForUser: async notice => { seen.push(notice); return 'handled' }}))
+  assert.deepEqual(seen, Array(2).fill({label:'确认操作或授权', title:'核对操作', environment:'本机'}))
+  assert.equal(result.map(item => item.text).join(''), '处理完成')
+  assert.equal(result.at(-1)?.done, true)
+  assert.deepEqual(stops, [])
+})
+
+test('stopping or timing out a card stops the accepted request and never replays it', async () => {
+  for (const action of ['stop','expired','unavailable'] as const) {
+    const stops: string[] = []
+    const client = instance(ack + chunkPatch([{block_type:10041, block_id:'example', content:{}}]) + end, stops)
+    await assert.rejects(collect(client.streamWorkChat('测试', { ...options, waitForUser: async () => action })),
+      error => rejectsWith(error, {stop:'USER_CONFIRMATION_STOPPED',expired:'USER_CONFIRMATION_EXPIRED',unavailable:'USER_CONFIRMATION_REQUIRED'}[action], '豆包客户端'))
+    assert.deepEqual(stops, [PATHS.breakStream])
+  }
+})
+
+test('handled main and sub-agent cards preserve neighboring output without relaying card contents', async () => {
+  const card = { block_type: 10066, block_id: 'permission', content: { text_block: { text: 'private approval details' } } }
+  const answer = (text: string) => ({ block_type: 10000, block_id: text, content: { text_block: { text } } })
+  const stops: string[] = [], requested: string[] = []
+  const client = taskInstance(
+    ack + chunkPatch([card, answer('正文')]) + chunkPatch([card, answer('后续')]) + handoff('task-1') + end,
+    { 'task-1': frame('STREAM_MSG_NOTIFY', { content: { content_block: [card, answer('子任务')] } }) + end },
+    stops, requested,
+  )
+  let prompts = 0
+  const events = await collect(client.streamWorkChat('测试', { ...options, waitForUser: async () => { prompts++; return 'handled' } }))
+  assert.equal(prompts, 2)
+  assert.equal(events.map(event => event.text).join(''), '正文后续子任务')
+  assert.equal(events.at(-1)?.done, true)
+  assert.deepEqual(requested, ['task-1'])
+  assert.deepEqual(stops, [])
+})
+
+const pendingCard = chunkPatch([{ block_type: 10041, block_id: 'interactive', content: {} }])
+for (const subtask of [false, true]) {
+  const source = subtask ? 'async task' : 'main stream'
+  test(`an interactive stop on the ${source} settles only after a confirmed upstream stop`, async () => {
+    for (const decision of ['stop', 'expired', 'unavailable'] as const) {
+      for (const confirmed of [false, true]) {
+        const { outcomes, lifecycle } = lifecycleRecorder()
+        let stops = 0
+        const client = new DoubaoClient({ session, generationLifecycle: lifecycle, requestForTests: async input => {
+          const path = new URL(String(input)).pathname
+          if (path === PATHS.breakStream) { stops++; return Response.json({ code: confirmed ? 0 : 1 }) }
+          if (subtask && path === PATHS.chat) return new Response(ack + handoff('task-1') + end)
+          assert.equal(path, subtask ? PATHS.asyncStream : PATHS.chat)
+          return new Response((subtask ? '' : ack) + pendingCard + end)
+        } })
+        await assert.rejects(collect(client.streamWorkChat('测试', { ...options, waitForUser: async () => decision })),
+          { code: { stop: 'USER_CONFIRMATION_STOPPED', expired: 'USER_CONFIRMATION_EXPIRED', unavailable: 'USER_CONFIRMATION_REQUIRED' }[decision] })
+        assert.equal(stops, 1)
+        assert.deepEqual(outcomes, [decision === 'unavailable' ? 'rejected' : confirmed ? 'cancelled' : 'uncertain'])
+        if (!confirmed && decision !== 'unavailable') {
+          await assert.rejects(collect(client.streamWorkChat('下一轮', options)), { code: 'GENERATION_UNCONFIRMED' })
+          assert.equal(stops, 1)
+        }
+      }
+    }
+  })
+
+  test(`the ${source} withdraws a live prompt on error, EOF, or caller cancellation`, async () => {
+    for (const reason of ['error', 'eof', 'cancel']) {
+      const queue = new WorkConfirmations()
+      queue.list('s', 'a')
+      const { outcomes, lifecycle } = lifecycleRecorder()
+      const caller = new AbortController()
+      let controller!: ReadableStreamDefaultController<Uint8Array>
+      const stream = new ReadableStream<Uint8Array>({ start(c) {
+        controller = c
+        c.enqueue(Buffer.from((subtask ? '' : ack) + pendingCard))
+      } })
+      const client = new DoubaoClient({ session, generationLifecycle: lifecycle, requestForTests: async input => {
+        const path = new URL(String(input)).pathname
+        if (path === PATHS.breakStream) return Response.json({ code: 1 })
+        if (subtask && path === PATHS.chat) return new Response(ack + handoff('task-1') + end)
+        assert.equal(path, subtask ? PATHS.asyncStream : PATHS.chat)
+        return new Response(stream)
+      } })
+      let id = ''
+      const result = collect(client.streamWorkChat('测试', { ...options, signal: caller.signal, waitForUser(notice, signal) {
+        const pending = queue.wait('s', 'a', notice, signal)
+        id = queue.list('s', 'a')[0].id
+        queueMicrotask(() => {
+          if (reason === 'error') controller.error(new Error('stream disconnected'))
+          else if (reason === 'eof') controller.close()
+          else caller.abort()
+        })
+        return pending
+      } }))
+      await assert.rejects(result, reason === 'cancel' ? { name: 'AbortError' } :
+        { code: reason === 'eof' ? 'STREAM_CLOSED' : subtask ? 'TASK_STREAM_CLOSED' : 'TRANSPORT' })
+      assert.ok(id)
+      assert.deepEqual(queue.list('s', 'a'), [])
+      assert.equal(queue.answer('s', 'a', id, 'handled'), false)
+      assert.deepEqual(outcomes, ['uncertain'])
+    }
+  })
+}
+
+test('a closed reader can still contain a complete answer after a delayed confirmation', async () => {
+  const client = instance(ack + pendingCard + chunkPatch([{ block_type: 10000, block_id: 'answer', content: { text_block: { text: '完成' } } }]) + end.trimEnd(), [])
+  const events = await collect(client.streamWorkChat('测试', { ...options, waitForUser: async () => {
+    await new Promise(resolve => setImmediate(resolve))
+    return 'handled'
+  } }))
+  assert.equal(events.map(event => event.text).join(''), '完成')
+  assert.equal(events.at(-1)?.done, true)
 })

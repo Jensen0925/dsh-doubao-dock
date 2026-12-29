@@ -13,6 +13,11 @@ import { DEFAULT_CONTEXT_WINDOW } from './model-context.js'
 import { requiresSubscription } from './model-access.js'
 import { storableModel } from './doubao/protocol.js'
 import { isWorkTimeouts, type WorkTimeouts } from './doubao/work-timeouts.js'
+import { Gallery } from './gallery.js'
+import { ShareImport } from './share-import.js'
+import { runStudio } from './studio.js'
+import { StudioWeb } from './studio-web.js'
+import { WorkConfirmations } from './work-confirmations.js'
 import { HistoryTransferGate } from './history-transfer.js'
 import type { Account, AccountBackup, AccountRequestStatus, ActivityItem, ActivityMetadata, CheckinCheck, CheckinStatus, Health, ModelConfig, QuotaSummary, SessionIdentity, VerifiedAccountImport } from './types.js'
 export const VERSION='0.11.2'
@@ -26,6 +31,12 @@ function accountSessionVersion(account:Account):string{
   return createHash('sha256').update(JSON.stringify({cookie:session.cookie,userAgent:session.userAgent,referer:session.referer,secChUa:session.secChUa,query,capturedAt:session.capturedAt})).digest('hex')
 }
 export function checkinDate(now=Date.now()):string{return new Date(now+8*60*60*1000).toISOString().slice(0,10)}
+function modelPresentation(old?: ModelConfig) {
+  return { displayName:old?.displayName, pinned:old?.pinned, order:old?.order }
+}
+function orderCatalog(models:ModelConfig[]):ModelConfig[]{
+  return models.sort((a,b)=>Number(Boolean(b.pinned))-Number(Boolean(a.pinned))||(a.order??201)-(b.order??201))
+}
 function discoveredCatalog(rows:ModelConfig[],previous:ModelConfig[]):ModelConfig[]{
   const hadModels=previous.length>0
   const models=rows.filter(row=>row.id!=='image-gen').map(candidate=>{
@@ -33,7 +44,7 @@ function discoveredCatalog(rows:ModelConfig[],previous:ModelConfig[]):ModelConfi
     const old=matches.find(model=>model.id===candidate.id)??(matches.length===1?matches[0]:undefined)
     const row=storableModel(candidate,old?.defaultReasoningEffort)
     return{
-      ...row,enabled:old?.enabled??(!hadModels&&row.mode==='work'&&!requiresSubscription(row)),
+      ...row,...modelPresentation(old),enabled:old?.enabled??(!hadModels&&row.mode==='work'&&!requiresSubscription(row)),
       contextWindow:old?.contextWindow??row.contextWindow,maxTokens:old?.maxTokens??row.maxTokens,
       images:old?.images??row.images,tools:old?.tools??row.tools,thinking:row.reasoning?old?.thinking??row.thinking:row.thinking,
       ...(old?.defaultReasoningEffort&&row.reasoningLevels?.some(level=>level.id===old.defaultReasoningEffort)?{defaultReasoningEffort:old.defaultReasoningEffort}:{}),
@@ -44,8 +55,8 @@ function discoveredCatalog(rows:ModelConfig[],previous:ModelConfig[]):ModelConfi
   const oldImage=previous.find(model=>model.id==='image-gen')
   const nonSubscription=validated.filter(model=>!requiresSubscription(model))
   const carrier=nonSubscription.find(model=>model.enabled&&/^\d+$/.test(model.modelItemKey))??nonSubscription[0]??validated[0]
-  const imageModel:ModelConfig={id:'image-gen',modelItemKey:carrier.modelItemKey,name:'豆包 生图（Seedream）',badge:'生图',mode:'work',source:'fallback',enabled:oldImage?.enabled??!requiresSubscription(carrier),contextWindow:oldImage?.contextWindow??DEFAULT_CONTEXT_WINDOW,maxTokens:oldImage?.maxTokens??8192,images:false,reasoning:false,tools:false,thinking:'disabled',...(requiresSubscription(carrier)?{subscriptionRequired:true}:{})}
-  return validateModels([...validated,imageModel])
+  const imageModel:ModelConfig={...modelPresentation(oldImage),id:'image-gen',modelItemKey:carrier.modelItemKey,name:'豆包 生图（Seedream）',badge:'生图',mode:'work',source:'fallback',enabled:oldImage?.enabled??!requiresSubscription(carrier),contextWindow:oldImage?.contextWindow??DEFAULT_CONTEXT_WINDOW,maxTokens:oldImage?.maxTokens??8192,images:false,reasoning:false,tools:false,thinking:'disabled',...(requiresSubscription(carrier)?{subscriptionRequired:true}:{})}
+  return orderCatalog(validateModels([...validated,imageModel]))
 }
 function autoCheckinStarted(now=Date.now()):boolean{return new Date(now+8*60*60*1000).getUTCHours()>=9}
 const CHECKIN_REVIEW_CODES=new Set(['CHECKIN_UNCONFIRMED','CHECKIN_REWARD_FAILED','CHECKIN_PAGE_CHANGED','CHECKIN_BUTTON_UNCONFIRMED','BROWSER_CLEANUP_FAILED','UPSTREAM_ERROR'])
@@ -100,6 +111,9 @@ export function publicError(error:unknown):{status:number;error:string;code:stri
     if(error.code==='IMAGE_INPUT_UNCONFIRMED')return{status:502,error:'模型未正确识别样例图片的主体颜色，图片输入能力尚未确认。',code:error.code}
     if(error.code==='IMAGE_READ_TIMEOUT')return{status:504,error:'读取本地图片附件超时（60 秒），请减少图片数量或重新上传后重试。',code:error.code}
     if(error.code==='IMAGE_OUTPUT_UNCONFIRMED')return{status:502,error:'豆包未返回可用的生成图片，生图测试未通过。',code:error.code}
+    if(error.code==='USER_CONFIRMATION_REQUIRED')return{status:409,error:'请在豆包客户端处理确认，然后重新发起。',code:error.code}
+    if(error.code==='USER_CONFIRMATION_STOPPED')return{status:409,error:'已停止等待，请在豆包客户端核对操作状态。',code:error.code}
+    if(error.code==='USER_CONFIRMATION_EXPIRED')return{status:409,error:'等待确认已过期，请在豆包客户端核对操作状态。',code:error.code}
     if(error.code==='HISTORY_TRANSFER_REQUIRED')return{status:409,error:'跨账号发送历史需要在设置中确认，请确认后手动重试。',code:error.code}
   }
   if(error instanceof WorkRequestError)return{status:error.status??400,error:formatWorkRequestError(error),code:error.code}
@@ -149,6 +163,8 @@ export interface ServiceOptions {
   /** Shared strict transport options for every account API. Offline tests inject createClient. */
   clientOptions?:Partial<DoubaoClientOptions>
   createLogin?:(options:BrowserLoginOptions)=>BrowserLoginManager
+  getHostService?:(name:string)=>unknown
+  reviewerEnabled?:boolean
   preview?:boolean
   /** @internal Browser transport injection for deterministic offline tests. */
   checkinBrowser?:typeof checkinWithBrowser
@@ -166,6 +182,11 @@ export class DockService {
   readonly store:DockStore
   readonly login:BrowserLoginManager
   readonly historyTransfers=new HistoryTransferGate()
+  readonly confirmations=new WorkConfirmations()
+  readonly gallery:Gallery
+  readonly shares:ShareImport
+  readonly studioWeb=new StudioWeb()
+  private readonly studioBusy=new Set<string>()
   private disposed=false
   private readonly lifecycleController=new AbortController()
   private readonly schedulerBindings=new Map<string,{owner:string;unsubscribe:()=>void}>()
@@ -204,6 +225,8 @@ export class DockService {
   private autoCheckinRun:Promise<void>|undefined
   constructor(private readonly options:ServiceOptions={}){
     this.store=options.store??new DockStore()
+    this.gallery=new Gallery(this.store.directory)
+    this.shares=new ShareImport(options.getHostService??(()=>undefined))
     let createdLogin:BrowserLoginManager|undefined
     try{
     for(const account of this.store.snapshot('accounts').accounts)this.bindScheduler(account)
@@ -240,12 +263,17 @@ export class DockService {
     const account=this.getAccount()
     if(account)void this.resolveProject(account).catch(()=>{})
     }catch(error){
-      this.disposed=true;this.lifecycleController.abort();clearInterval(this.checkinTimer)
+      this.disposed=true;this.lifecycleController.abort();this.confirmations.cancel();clearInterval(this.checkinTimer)
       for(const binding of this.schedulerBindings.values())binding.unsubscribe()
       this.schedulerBindings.clear()
       try{void Promise.resolve(createdLogin?.cancel()).catch(()=>{})}catch{/* Keep the initialization failure. */}
       throw error
     }
+  }
+  async review(prompt:string,signal:AbortSignal) {
+    if (!this.options.reviewerEnabled || this.disposed) throw new InputError('未开启豆包独立子智能体。')
+    const account=this.requireAccount()
+    return (await runStudio(this,account,{mode:'review',prompt},AbortSignal.any([this.signal,signal]))).answer
   }
   private startAutoCheckin():void{
     if(this.disposed||!this.store.snapshot('autoCheckin').autoCheckin)return
@@ -260,6 +288,7 @@ export class DockService {
     const state=this.store.snapshot('activeAccountId','autoSwitch')
     return state.activeAccountId&&!(state.autoSwitch&&this.accountSwitchingSupported)?state.activeAccountId:null
   }
+  getModelRevision=()=>this.store.snapshot('modelRevision').modelRevision
   getModels=():ModelConfig[]=>this.store.modelsFor(this.getModelProfileId())
   project=():{projectId:string;projectName?:string}|undefined=>{
     const projectId=this.options.projectId?.trim()
@@ -454,10 +483,10 @@ export class DockService {
     return Object.fromEntries(entries)
   }
   state(){
-    const s=this.store.snapshot('accounts','activeAccountId','autoSwitch','accountPoolIds','modelRevision','workTimeouts','activities','quota','autoCheckin')
+    const s=this.store.snapshot('accounts','activeAccountId','autoSwitch','accountPoolIds','modelRevision','workTimeouts','activities','quota','autoCheckin','creditWarning')
     const recovery=this.store.credentialRecovery(),profileId=this.getModelProfileId()
     return{
-      ok:true,version:VERSION,provider:'doubao',theme:this.options.theme??'auto',
+      ok:true,version:VERSION,provider:'doubao',reviewerEnabled:this.options.reviewerEnabled===true,theme:this.options.theme??'auto',
       accounts:this.store.publicAccounts(),accountRequests:this.accountRequests(s.accounts),
       accountVersions:Object.fromEntries(s.accounts.map(account=>[account.id,accountSessionVersion(account)])),
       accountCheckingIds:[...this.accountCheckPending.keys()],activeAccountId:s.activeAccountId,
@@ -466,7 +495,7 @@ export class DockService {
       ...(!this.accountSwitchingSupported?{accountSwitchUnsupportedReason:ACCOUNT_SWITCH_UNSUPPORTED_REASON}:{}),
       accountPoolIds:s.accountPoolIds,lastAccountSwitch:this.accountPool.lastSwitch,
       models:this.store.modelsFor(profileId),modelProfilesSupported:profileId!==null,modelRevision:s.modelRevision,workTimeouts:s.workTimeouts,
-      activities:s.activities,quotas:s.quota,checkinEnabled:this.checkinEnabled,autoCheckin:s.autoCheckin,
+      activities:s.activities,quotas:s.quota,creditWarning:s.creditWarning,checkinEnabled:this.checkinEnabled,autoCheckin:s.autoCheckin,
       checkinPlans:this.checkinPlans(s.accounts,s.autoCheckin),historyTransfers:this.historyTransferState(),checkinTimezone:CHECKIN_TIMEZONE,
       configDir:this.store.directory,login:this.login.status(),...(recovery?{credentialRecovery:recovery}:{}),...(this.options.preview?{preview:true}:{}),
     }
@@ -525,7 +554,7 @@ export class DockService {
       return{...this.state(),added:committed.added,updated:committed.updated,failed:results.filter(result=>!result.ok).length,results}
     }finally{this.accountImportPending=false;if(this.accountImportController===controller)this.accountImportController=undefined}
   }
-  async dispose(){this.disposed=true;this.lifecycleController.abort();for(const[id,binding]of this.schedulerBindings)onAccountGenerationIdle(id,binding.unsubscribe);this.schedulerBindings.clear();this.accountImportController?.abort();this.clearProjectResolution();clearInterval(this.checkinTimer);for(const pending of this.checkinPending.values())pending.controller.abort();for(const pending of this.accountCheckPending.values())pending.controller.abort();await this.login.cancel()}
+  async dispose(){this.disposed=true;this.lifecycleController.abort();this.confirmations.cancel();for(const[id,binding]of this.schedulerBindings)onAccountGenerationIdle(id,binding.unsubscribe);this.schedulerBindings.clear();this.accountImportController?.abort();this.clearProjectResolution();clearInterval(this.checkinTimer);for(const pending of this.checkinPending.values())pending.controller.abort();for(const pending of this.accountCheckPending.values())pending.controller.abort();await Promise.all([this.login.cancel(),this.studioWeb.dispose()])}
   private async refreshModels(interactive=false,signal=this.signal){
     const account=this.requireAccount(),sequence=++this.refreshSequence
     const rows=await this.client(account).listModels({prepareBridge:interactive,signal})
@@ -920,9 +949,58 @@ export class DockService {
     switch(path){
       case'/login/start':{this.assertLoginIdle();this.pendingVerification=undefined;this.pendingLabel=value.label?text(value.label,'账号名称',80):undefined;this.sessionSource='browser';const login=this.login.start();return{ok:true,...login,login}}
       case'/login/cancel':{const login=await this.login.cancel();this.pendingVerification=undefined;return{ok:true,...login,login}}
+      case'/studio/share':{
+        if(this.options.preview)throw new InputError('独立预览不会读取外部会话。')
+        if(value.action==='preview')return this.shares.preview(value.link,signal)
+        if(value.action==='commit')return this.shares.commit(value.token,value.workspaceId,signal)
+        throw new InputError('未知的分享操作。')
+      }
+      case'/studio/web':{
+        if(this.options.preview)throw new InputError('独立预览不会打开真实豆包网页。')
+        return this.studioWeb.act(value,signal)
+      }
+      case'/studio/gallery':{
+        const {id}=this.requireAccount()
+        if(value.accountId!==id)throw new InputError('当前账号已变化，请刷新画廊。')
+        if(value.action==='list')return {ok:true,...this.gallery.list(id)}
+        if(value.action==='read'||value.action==='zip')return {ok:true,...this.gallery.read(id,value.ids,value.action==='zip')}
+        return {ok:true,...this.gallery.change(id,value.action,value.id,value.value)}
+      }
+      case'/studio/run':{
+        if(this.options.preview)throw new InputError('独立预览不会发送真实创作请求。')
+        const account=this.requireAccount()
+        if(value.accountId!==account.id || value.accountVersion!==accountSessionVersion(account) || value.modelRevision!==this.getModelRevision())throw new InputError('账号或模型配置已变化，请刷新后重新选择。')
+        if(this.studioBusy.has(account.id))throw new InputError('此账号仍有创作任务进行中，请勿重复提交。')
+        this.studioBusy.add(account.id)
+        try {
+          const result=await runStudio(this,account,value,signal)
+          if(!result.images.length)return result
+          const saved=await this.gallery.save(account.id,String(value.prompt),result.images,signal).catch(()=>0)
+          return {...result,saved}
+        } finally { this.studioBusy.delete(account.id) }
+      }
+      case'/confirmations/list':{
+        const sessionId=text(value.sessionId,'当前会话',512)
+        const {activeAccountId}=this.store.snapshot('activeAccountId')
+        const requests=this.historyTransfers.list(sessionId).filter(item=>item.toAccountId===activeAccountId&&!item.approved)
+        const accounts=requests.length?this.store.snapshot('accounts').accounts:[]
+        const name=(id:string)=>accounts.find(a=>a.id===id)?.label??'已移除账号'
+        const transfers=requests
+          .map(item=>({id:item.id,expiresAt:item.expiresAt,from:name(item.fromAccountId),to:name(item.toAccountId)}))
+        return{ok:true,theme:this.options.theme??'auto',cards:this.confirmations.list(sessionId,activeAccountId),transfers}
+      }
+      case'/confirmations/answer':{
+        const sessionId=text(value.sessionId,'当前会话',512),id=text(value.id,'确认编号',64)
+        if(value.action!=='stop'&&value.action!=='handled')throw new InputError('请在官方客户端处理授权，然后选择继续或停止等待')
+        if(!this.confirmations.answer(sessionId,this.store.snapshot('activeAccountId').activeAccountId,id,value.action))
+          throw new HttpError(409,'当前确认已失效，请核对会话。','CONFIRMATION_EXPIRED')
+        return{ok:true}
+      }
       case'/conversations/transfer':{
         const id=text(value.id,'确认编号',64)
         if(typeof value.allow!=='boolean')throw new InputError('请明确选择是否允许发送会话历史')
+        if(value.sessionId!==undefined&&!this.historyTransfers.list(text(value.sessionId,'当前会话',512)).some(item=>item.id===id&&!item.approved&&item.toAccountId===this.store.snapshot('activeAccountId').activeAccountId))
+          throw new HttpError(409,'会话历史确认已失效。','HISTORY_TRANSFER_EXPIRED')
         try{this.historyTransfers.confirm(id,value.allow)}catch(error){throw new HttpError(409,error instanceof Error?error.message:'会话历史确认已过期，请重新发起请求。','HISTORY_TRANSFER_EXPIRED')}
         return{...this.state(),historyTransfers:this.historyTransferState()}
       }
@@ -969,6 +1047,8 @@ export class DockService {
       case'/accounts/remove':{
         const id=text(value.id,'账号 ID'),account=this.store.account(id)
         if(!account)throw new InputError('账号不存在')
+        if(value.deleteGallery!==true && this.gallery.list(id).items.length)
+          throw new HttpError(409,'移除账号会永久删除此账号本机画廊中的全部作品、收藏和提示词。请先备份需要保留的作品。','GALLERY_DELETE_CONFIRMATION_REQUIRED')
         this.store.mutate(d=>{
           d.accounts=d.accounts.filter(a=>a.id!==id)
           delete d.health[id];delete d.quota[id];delete d.checkins[id];delete d.checkinChecks[id]
@@ -977,10 +1057,14 @@ export class DockService {
           if(!d.accountPoolIds.length)d.autoSwitch=false
           if(d.activeAccountId===id)d.activeAccountId=d.accounts[0]?.id??null
         })
+        this.confirmations.cancel(id)
         retireAccountScheduler(id)
         this.clearProjectResolution(id);this.accountPool.clear(id);this.accountAuthFailures.delete(id);this.lastQuotaWrite.delete(id)
         this.checkinPending.get(id)?.controller.abort();this.accountCheckPending.get(id)?.controller.abort()
         const metadata=this.accountActivity(account)
+        try { this.gallery.forget(id) } catch {
+          this.record('account.cleanup','error',{category:'account',source:'auto',...metadata,detail:'清理本机画廊失败，请检查数据目录。',errorCode:'GALLERY_REMOVE_FAILED'})
+        }
         this.record('account.remove','success',{category:'account',source:'manual',...metadata})
         // A late ACK can still write a cursor. Keep observing critical state until
         // the adapter releases its lease, then retire only this local binding.
@@ -998,6 +1082,12 @@ export class DockService {
         return{ok:true}
       }
       case'/accounts/check':{if(value.automatic!==undefined&&typeof value.automatic!=='boolean')throw new InputError('自动检查标记必须为布尔值');const automatic=value.automatic===true;if(value.id!==undefined){const id=text(value.id,'账号 ID'),a=this.store.account(id);if(!a)throw new InputError('账号不存在');return{ok:true,id,health:await this.checkAccount(a,automatic),checkinCheck:this.store.snapshot('checkinChecks').checkinChecks[id]}}const accounts=this.queryAccounts();if(!accounts.length)throw new InputError('请先登录豆包账号');const checks=[];for(const a of accounts)checks.push({id:a.id,health:await this.checkAccount(a,automatic),checkinCheck:this.store.snapshot('checkinChecks').checkinChecks[a.id]});return{ok:true,checks}}
+      case'/quota/warning':{
+        const limit=value.limit
+        if(limit!==null&&(typeof limit!=='number'||!Number.isSafeInteger(limit)||limit<0||limit>1_000_000_000))throw new InputError('预警值应为 0 至 10 亿之间的整数')
+        this.store.mutate(d=>{d.creditWarning=limit})
+        return this.state()
+      }
       case'/quota/refresh':{const account=this.getAccount();try{const result=await this.currentQuota(true,{prepareBridge:true,signal});this.record('quota.refresh','success',{category:'quota',source:'manual',...this.accountActivity(account)});return result}catch(error){this.recordError('quota.refresh',error,{category:'quota',source:'manual',...this.accountActivity(account)});throw error}}
       case'/quotas/refresh':return this.refreshQuotas({prepareBridge:true,signal})
       case'/checkin':{const account=value.id===undefined?this.requireAccount():this.store.account(text(value.id,'账号 ID'));if(!account)throw new InputError('账号不存在');try{const checkin=await this.checkinAccount(account,'manual');this.recordCheckinResults([account],[{accountId:account.id,ok:true,checkin}],'manual');return{...this.state(),checkin}}catch(error){const safe=publicError(error);this.recordCheckinResults([account],[{accountId:account.id,ok:false,error:safe.error,code:safe.code}],'manual');throw error}}
@@ -1020,7 +1110,7 @@ export class DockService {
         return this.state()
       }
       case'/models/save':{
-        const models=validateModels(value.models),current=this.store.snapshot('modelRevision','activeAccountId')
+        const models=orderCatalog(validateModels(value.models)),current=this.store.snapshot('modelRevision','activeAccountId')
         if(!Number.isSafeInteger(value.expectedRevision)||value.expectedRevision!==current.modelRevision)throw new HttpError(409,'模型配置已更新，请加载最新配置后重新调整；当前草稿尚未保存。','MODEL_CONFIG_CONFLICT')
         if(value.expectedAccountId!==undefined&&value.expectedAccountId!==current.activeAccountId)throw new HttpError(409,'当前账号已切换，请加载该账号的模型配置后重新调整。','MODEL_CONFIG_CONFLICT')
         const profileId=this.getModelProfileId()

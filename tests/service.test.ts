@@ -61,6 +61,48 @@ test('settings theme defaults to auto and preserves explicit light or dark', asy
  assert.equal(auto.state().theme,'auto')
 })
 
+test('credit warning is opt-in, permits zero and rejects invalid values without fetching quota', async t => {
+  const { service, store } = setup(t)
+  store.saveSession(session, {userId:'offline-user'}, '主账号', 'browser')
+  t.onTestFinished(() => service.dispose())
+  assert.equal(service.state().creditWarning, null)
+  for (const limit of [-1, false, '20', 1.5, 1e15, undefined]) await assert.rejects(service.dispatch('POST', '/quota/warning', { limit }))
+  for (const limit of [0, 100, null]) {
+    const result = await service.dispatch('POST', '/quota/warning', { limit })
+    assert.equal(result.creditWarning, limit)
+    assert.equal(new DockStore(store.directory).snapshot().creditWarning, limit)
+  }
+  assert.deepEqual(store.snapshot().quota, {})
+})
+
+test('the confirmation routes reject client-side permission grants and cross-session answers', async t => {
+  const { service, store } = setup(t)
+  store.saveSession(session, {userId:'offline-user'}, '主账号', 'browser')
+  t.onTestFinished(() => service.dispose())
+  const id = service.state().activeAccountId!
+  const post = (action:string,body:object) => service.dispatch('POST', '/confirmations/'+action,body)
+  await post('list',{ sessionId:'s1' })
+  const pending = service.confirmations.wait('s1',id,{label:'操作'},service.signal)
+  const other = await post('list',{sessionId:'s2'})
+  assert.deepEqual(other.cards,[])
+  const result = await post('list',{sessionId:'s1'})
+  assert.doesNotMatch(JSON.stringify(result), /offline-user|sessionid|userAgent|private-test-cookie/)
+  const card = (result.cards as Array<{id:string}>)[0]
+  await assert.rejects(post('answer',{id:card.id,sessionId:'s1',action:'allow'}))
+  await assert.rejects(post('answer',{id:card.id,sessionId:'s2',action:'handled'}))
+  await post('answer',{id:card.id,sessionId:'s1',action:'handled'})
+  assert.equal(await pending,'handled')
+  await assert.rejects(post('answer',{id:card.id,sessionId:'s1',action:'handled'}))
+  const target=store.account(id)!
+  const request=service.historyTransfers.authorize('s1','old',target)
+  assert.deepEqual((await post('list',{sessionId:'s2'})).transfers,[])
+  const choose=(sessionId:string)=>service.dispatch('POST','/conversations/transfer',{id:request.requestId,sessionId,allow:true})
+  await assert.rejects(choose('s2'))
+  await choose('s1')
+  assert.equal(service.historyTransfers.authorize('s1','old',target).allowed,true)
+  assert.equal(service.historyTransfers.authorize('s1','old',target).allowed,false)
+})
+
 test('history transfer confirmation is exposed without session IDs and requires explicit one-shot approval', async t => {
  const{service,store}=setup(t)
  const first=store.saveSession(session,{userId:'history-owner-a'},'A','browser')

@@ -58,6 +58,6 @@ SOFTWARE.
 
 ## Runtime and development dependencies
 
-@deepseek-ai/schemastery and the optional Harness adapter base are provided under their respective package licenses. React, React DOM, esbuild, TypeScript, tsx and Playwright are development dependencies used for authoring and verification; the shipped browser module uses the host's React.
+@deepseek-ai/schemastery and the optional Harness adapter base are provided under their respective package licenses. The runtime uses fflate (MIT, Copyright (c) 2023 Arjun Barrett) for gallery ZIP exports and playwright-core (Apache-2.0) for the optional web handoff. Their licenses accompany the installed dependency packages. React, React DOM, esbuild, TypeScript, tsx and @playwright/test are development dependencies used for authoring and verification. The shipped browser module uses the host's React.
 
 Doubao, ByteDance and DeepSeek names identify external services. All associated trademarks remain their owners' property. This plugin is not an official client and has not been endorsed by these services.

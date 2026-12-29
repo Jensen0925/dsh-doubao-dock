@@ -56,6 +56,10 @@ export function validateModels(value: unknown): ModelConfig[] {
     if(item.mode!=='work'||!['remote','fallback','manual'].includes(item.source as string))throw new InputError('工作模型来源无效')
     if(id==='image-gen'&&item.images)throw new InputError('Seedream 生图入口暂未接入图片输入，请关闭该选项')
     const result:ModelConfig={id,name:text(item.name,'模型名称',100),modelItemKey,mode:'work',source:item.source as ModelConfig['source'],enabled:item.enabled as boolean,contextWindow,maxTokens,images:item.images as boolean,reasoning:item.reasoning as boolean,tools:item.tools as boolean,thinking:item.thinking as ModelConfig['thinking']}
+    if(item.displayName!==undefined && item.displayName!=='')result.displayName=text(item.displayName,'模型别名',60)
+    if(item.pinned!==undefined && typeof item.pinned!=='boolean')throw new InputError('模型置顶标记必须为布尔值')
+    if(item.pinned)result.pinned=true
+    if(item.order!==undefined)result.order=integer(item.order,'模型排序',0,200)
     if(item.subscriptionRequired!==undefined&&typeof item.subscriptionRequired!=='boolean')throw new InputError('订阅要求必须为布尔值')
     if(requiresSubscription({...result,subscriptionRequired:item.subscriptionRequired===true}))result.subscriptionRequired=true
     if(typeof item.badge==='string'&&item.badge.trim())result.badge=text(item.badge,'模型角标',100)
