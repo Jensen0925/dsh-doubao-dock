@@ -2208,7 +2208,7 @@ window.__ModuleLoader__.load({
           h('div', null,
             h('div', { className: 'dbd-row' },
               h('h2', null, '状态与诊断'),
-              h('span', { className: 'dbd-mono dbd-diagnostic-version', title: '插件版本' }, `v${state?.version || '0.12.0'}`)),
+              h('span', { className: 'dbd-mono dbd-diagnostic-version', title: '插件版本' }, `v${state?.version || '0.12.1'}`)),
             h('p', { className: 'dbd-description' }, '查看本机配置和已记录状态，复制不含登录凭据的诊断信息。')),
           h(Button, { icon: 'copy', disabled: !!busy, busy: busy === 'diagnostics', onClick: copyDiagnostic }, '复制脱敏诊断')),
         h('div', { className: 'dbd-diagnostic-grid' },
