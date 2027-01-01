@@ -268,11 +268,11 @@ async function debugPortAvailable(port: number, signal?: AbortSignal): Promise<b
   return response?.ok === true
 }
 
-interface RunOptions { allowNonZeroExit?: boolean }
+interface RunOptions { allowNonZeroExit?: boolean; windowsHide?: boolean }
 
 function run(file: string, args: string[], timeout: number, signal?: AbortSignal, options: RunOptions = {}): Promise<{ stdout: string; stderr: string }> {
   signal?.throwIfAborted()
-  return new Promise((resolve, reject) => execFile(file, args, { timeout, signal, windowsHide: true }, (error, stdout, stderr) => {
+  return new Promise((resolve, reject) => execFile(file, args, { timeout, signal, windowsHide: options.windowsHide ?? true }, (error, stdout, stderr) => {
     if (signal?.aborted) return reject(signal.reason)
     if (error) {
       const exited = typeof error.code === 'number' && !error.killed && !error.signal
@@ -447,7 +447,9 @@ async function confirmRestart(platform: NodeJS.Platform, signal?: AbortSignal, t
     if (platform === 'win32') {
       // All strings are constants; the process path and user input never enter code.
       const script = `Add-Type -AssemblyName System.Windows.Forms; $form = New-Object System.Windows.Forms.Form; $form.Text = '豆包驿站'; $form.Width = 570; $form.Height = 250; $form.StartPosition = 'CenterScreen'; $form.TopMost = $true; $form.ShowInTaskbar = $true; $form.Add_Shown({$form.Activate()}); $label = New-Object System.Windows.Forms.Label; $label.Text = '${message}'; $label.SetBounds(20,20,520,120); $form.Controls.Add($label); $manual = New-Object System.Windows.Forms.Button; $manual.Text = '${MANUAL_CHOICE}'; $manual.SetBounds(20,150,180,35); $manual.DialogResult = 'Cancel'; $form.Controls.Add($manual); $restart = New-Object System.Windows.Forms.Button; $restart.Text = '${RESTART_CHOICE}'; $restart.SetBounds(220,150,290,35); $restart.DialogResult = 'OK'; $form.Controls.Add($restart); $form.AcceptButton = $manual; $form.CancelButton = $manual; if ($form.ShowDialog() -eq 'OK') { Write-Output 'restart' }`
-      const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], timeoutMs, signal)
+      // windowsHide sets SW_HIDE for the process's first window, including this
+      // WinForms dialog. Keep the confirmation visible while other probes stay hidden.
+      const { stdout } = await run('powershell.exe', ['-NoProfile', '-NonInteractive', '-STA', '-Command', script], timeoutMs, signal, { windowsHide: false })
       return stdout.trim() === 'restart'
     }
     for (const [file, args] of [

@@ -26,7 +26,18 @@ port_open() {
 }
 
 client_running() {
-  pgrep -x Doubao >/dev/null 2>&1 || pgrep -x doubao >/dev/null 2>&1
+  for client_name in Doubao doubao; do
+    if pgrep -x "$client_name" >/dev/null 2>&1; then
+      return 0
+    else
+      process_status=$?
+      if [ "$process_status" -ne 1 ]; then
+        echo '无法确认豆包是否已在运行，已停止启动。请检查系统进程查询权限后重试。' >&2
+        exit 1
+      fi
+    fi
+  done
+  return 1
 }
 
 auto_restart_allowed() {
@@ -38,12 +49,13 @@ auto_restart_allowed() {
 
 confirm_restart() {
   if [ "$PLATFORM" = Darwin ] && command -v osascript >/dev/null 2>&1; then
-    # A dismissed dialog and a failed GUI call both leave the client untouched.
-    choice="$(osascript -e 'button returned of (display dialog "检测到豆包已在运行但未开启调试端口。当前签名桥模式需要通过该端口连接豆包，由官方客户端为请求签名。调试端口需要在豆包启动时开启，因此需要退出并重新启动豆包。是否现在重启？请先保存未完成的内容；退出豆包会中断其中的其他会话。" with title "豆包调试端口" buttons {"我自己手动退出", "退出并重启（带调试端口）"} default button "我自己手动退出" cancel button "我自己手动退出")' 2>/dev/null)" || return 1
+    # Bring login-agent prompts forward and bound the wait. Dismissal, timeout
+    # and a failed GUI call all leave the client untouched.
+    choice="$(osascript -e 'activate' -e 'button returned of (display dialog "检测到豆包已在运行但未开启调试端口。当前签名桥模式需要通过该端口连接豆包，由官方客户端为请求签名。调试端口需要在豆包启动时开启，因此需要退出并重新启动豆包。是否现在重启？请先保存未完成的内容；退出豆包会中断其中的其他会话。" with title "豆包调试端口" buttons {"我自己手动退出", "退出并重启（带调试端口）"} default button "我自己手动退出" cancel button "我自己手动退出" giving up after 120)' 2>/dev/null)" || return 1
     [ "$choice" = '退出并重启（带调试端口）' ]
   elif command -v zenity >/dev/null 2>&1; then
     zenity --question --title='豆包调试端口' --text="$RESTART_MESSAGE" \
-      --ok-label='退出并重启（带调试端口）' --cancel-label='我自己手动退出' --default-cancel 2>/dev/null
+      --ok-label='退出并重启（带调试端口）' --cancel-label='我自己手动退出' --default-cancel --timeout=120 2>/dev/null
   elif command -v kdialog >/dev/null 2>&1; then
     kdialog --title '豆包调试端口' --yesno "$RESTART_MESSAGE" --defaultno \
       --yes-label '退出并重启（带调试端口）' --no-label '我自己手动退出' 2>/dev/null

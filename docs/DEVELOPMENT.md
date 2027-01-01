@@ -101,6 +101,6 @@ pnpm pack
 
 ## CI 与发行
 
-分支推送和 Pull Request 会在 Node.js 22/24 上运行 `pnpm check`、打包和归档检查，另有 Chrome UI 检查与 Harness 插件安装检查；浏览器启动、交接和清理的用例还在 Windows 上单独运行一遍。安装检查使用 `bowenliang123/dsh-plugin-checker`，分别在 Harness `0.2.2-rc.5`、`0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3` 和 `0.4.0-rc.1` 上运行。检查通过的 `.tgz` 与 `SHA256SUMS` 保存为工作流产物。
+分支推送和 Pull Request 会在 Node.js 22/24 上运行 `pnpm check`、打包和归档检查，另有 Chrome UI 检查与 Harness 插件安装检查。浏览器启动、交接和清理，以及签名桥启动的用例还在 Windows 上单独运行一遍，覆盖 PowerShell 中文安装路径、重启确认框的启动参数和真实 WinForms 窗口可见性。窗口测试会自动关闭本次创建的确认框，豆包进程操作仍使用模拟。安装检查使用 `bowenliang123/dsh-plugin-checker`，分别在 Harness `0.2.2-rc.5`、`0.3.0-rc.1`、`0.3.0-rc.2`、`0.3.0-rc.3` 和 `0.4.0-rc.1` 上运行。检查通过的 `.tgz` 与 `SHA256SUMS` 保存为工作流产物。
 
 普通提交不升级版本，也不发布 npm。正式发行由维护者显式准备版本、推送匹配标签，工作流通过 npm Trusted Publishing（OIDC）发布；npm 发布成功后再重钉插件索引。维护者步骤以[发布与插件索引](../RELEASE.md)为准。

@@ -164,7 +164,7 @@ test('native login launches only an isolated browser and cleans up its own proce
     const [, args, options] = native.spawn.mock.calls[0]!
     expect(args).toEqual(expect.arrayContaining(['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--disable-sync', '--new-window', 'about:blank']))
     expect(args).not.toContain(DOUBAO_LOGIN_URL)
-    expect(options).toMatchObject({ shell: false, detached: false, stdio: 'ignore' })
+    expect(options).toMatchObject({ shell: false, detached: false, stdio: 'ignore', windowsHide: false })
     expect(native.readFileSync).toHaveBeenCalledWith(join(profile, 'DevToolsActivePort'), 'utf8')
     assert.equal(sockets[0]?.url, 'ws://127.0.0.1:49222/devtools/browser/fixture-browser')
   } finally { await browser.close() }
@@ -244,8 +244,9 @@ test('import verifier restores Cookie only through CDP before navigation in its 
   try {
     assert.ok(browser.verifySession)
     await browser.verifySession(controller.signal)
-    const [, args] = native.spawn.mock.calls[0]!
+    const [, args, options] = native.spawn.mock.calls[0]!
     assert.ok(args.includes('--headless=new'))
+    expect(options).toMatchObject({ shell: false, windowsHide: true })
     assert.doesNotMatch(args.join(' '), /import-private|import-sdk-token/)
     const restore = calls.findIndex(frame => frame.method === 'Storage.setCookies')
     const navigate = calls.findIndex(frame => frame.method === 'Page.navigate')

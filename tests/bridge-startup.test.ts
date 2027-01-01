@@ -30,6 +30,7 @@ beforeEach(() => {
     if (file === 'pgrep') return callback(running ? null : Object.assign(new Error('no process'), { code: 1 }), '')
     if (file === 'tasklist') return callback(null, running ? `${runningName}.exe 123` : '')
     if (file === 'osascript' && args[1]?.includes('display dialog')) { onPrompt?.(); return callback(null, promptResult) }
+    if (file === 'powershell.exe' && args.at(-1)?.includes('ShowDialog')) { onPrompt?.(); return callback(null, promptResult === restart ? 'restart' : '') }
     if ((file === 'osascript' && args[1]?.includes('to quit')) || file === 'pkill' || (file === 'powershell.exe' && args.at(-1)?.includes('CloseMainWindow'))) { quits++; if (quitWorks) running = false; return callback(null, '') }
     if (file === 'powershell.exe' && args.at(-1)?.includes('ConvertTo-Json')) {
       if (workWindowHandles instanceof Error) return callback(workWindowHandles)
@@ -389,10 +390,11 @@ test('auto restart requires explicit opt-in; explicit false overrides the enviro
   expect(native.spawn).not.toHaveBeenCalled()
 })
 
-test('background checks do not show a dialog or stop a running client', async () => {
+test.each(['darwin', 'win32'] as const)('background checks on %s do not show a dialog or stop a running client', async platform => {
   running = true
-  assert.equal(await launchClient(9444, 'darwin', env, { interactive: false }), false)
-  assert.equal(commands().some(command => command.includes('display dialog')), false)
+  assert.equal(await launchClient(9444, platform, env, { interactive: false }), false)
+  assert.equal(commands().some(command => /display dialog|ShowDialog/.test(command)), false)
+  for (const [, , options] of native.execFile.mock.calls) assert.equal(options.windowsHide, true)
   assert.equal(quits, 0)
   expect(native.spawn).not.toHaveBeenCalled()
 })
@@ -520,12 +522,96 @@ test('the legacy Doubao client is never force-stopped after a failed graceful qu
 test('Windows native dialog offers the same two choices and defaults to manual exit', async () => {
   running = true
   await assert.rejects(launchClient(9444, 'win32', env), { code: 'BRIDGE_RESTART_REQUIRED' })
-  const dialog = commands().find(command => command.includes('ShowDialog'))!
+  const [, args, options] = native.execFile.mock.calls.find(([file, args]) => file === 'powershell.exe' && args.at(-1)?.includes('ShowDialog'))!
+  const dialog = args.at(-1) as string
+  assert.ok(args.includes('-STA'), 'Windows Forms must run in a single-threaded apartment')
+  assert.equal(options.windowsHide, false, 'SW_HIDE must not suppress the confirmation window')
   assert.ok(dialog.includes(restart)); assert.ok(dialog.includes(manual))
   assert.ok(dialog.includes('$form.AcceptButton = $manual'))
+  assert.ok(dialog.includes('$form.CancelButton = $manual'))
   assert.ok(dialog.includes('$form.Add_Shown({$form.Activate()})'))
+  assert.equal(running, true)
   assert.equal(quits, 0)
   expect(native.spawn).not.toHaveBeenCalled()
+})
+
+test('accepting the visible Windows confirmation quits before launching and keeps process probes hidden', async () => {
+  running = true; promptResult = restart
+  assert.equal(await launchClient(9444, 'win32', env), true)
+  assert.equal(quits, 1)
+  expect(native.spawn).toHaveBeenCalledTimes(1)
+  const quitIndex = native.execFile.mock.calls.findIndex(([file, args]) => file === 'powershell.exe' && args.at(-1)?.includes('CloseMainWindow'))
+  assert.ok(quitIndex >= 0)
+  assert.ok(native.execFile.mock.invocationCallOrder[quitIndex] < native.spawn.mock.invocationCallOrder[0])
+  for (const [file, args, options] of native.execFile.mock.calls) {
+    const dialog = file === 'powershell.exe' && args.at(-1)?.includes('ShowDialog')
+    assert.equal(options.windowsHide, !dialog, 'only the interactive confirmation may create a visible process window')
+  }
+})
+
+test.skipIf(process.platform !== 'win32')('the real Windows confirmation is visible before accepting a restart', async () => {
+  const { execFile: realExecFile } = await vi.importActual<typeof import('node:child_process')>('node:child_process')
+  const original = native.execFile.getMockImplementation()!
+  let confirmationProcess: import('node:child_process').ChildProcess | undefined
+  let visibility = ''
+  running = true
+  native.execFile.mockImplementation((file: string, args: string[], options, callback) => {
+    const script = args.at(-1) ?? ''
+    if (file !== 'powershell.exe' || !script.includes('$form.ShowDialog()')) return original(file, args, options, callback)
+    // Keep the production form and startup options. The timer checks its native
+    // visibility and clicks only this process's restart or manual-exit button.
+    const fixture = `
+      Add-Type -TypeDefinition 'using System; using System.Runtime.InteropServices; public static class DockDialogVisibilityFixture { [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] public static extern bool IsWindowVisible(IntPtr window); }';
+      $visibilityTimer = New-Object System.Windows.Forms.Timer;
+      $visibilityTimer.Interval = 250;
+      $visibilityTimer.Add_Tick({
+        $visibilityTimer.Stop();
+        try {
+          if ($form.Visible -and [DockDialogVisibilityFixture]::IsWindowVisible($form.Handle)) {
+            [Console]::Error.WriteLine('DOCK_DIALOG_VISIBLE');
+            $restart.PerformClick();
+          } else {
+            [Console]::Error.WriteLine('DOCK_DIALOG_HIDDEN');
+            $manual.PerformClick();
+          }
+        } finally { $form.Close(); $visibilityTimer.Dispose(); }
+      });
+      $visibilityTimer.Start();
+    `
+    const instrumented = script.replace('if ($form.ShowDialog()', `${fixture} if ($form.ShowDialog()`)
+    assert.notEqual(instrumented, script, 'the fixture must run before the production modal loop')
+    confirmationProcess = realExecFile(file, [...args.slice(0, -1), instrumented], options, (error, stdout, stderr) => {
+      visibility = String(stderr).trim()
+      callback(error, stdout, stderr)
+    })
+    return confirmationProcess
+  })
+  try {
+    assert.equal(await launchClient(9444, 'win32', env, { confirmTimeoutMs: 10_000 }), true)
+    assert.equal(visibility, 'DOCK_DIALOG_VISIBLE', 'the native window must be visible before the fixture accepts')
+    assert.equal(quits, 1)
+    expect(native.spawn).toHaveBeenCalledTimes(1)
+  } finally {
+    // The child timeout also bounds a dialog whose modal loop never starts.
+    if (confirmationProcess?.exitCode === null && confirmationProcess.signalCode === null) confirmationProcess.kill()
+  }
+}, 15_000)
+
+test('a failed Windows confirmation leaves the client running without executable discovery', async () => {
+  running = true
+  const original = native.execFile.getMockImplementation()!
+  native.execFile.mockImplementation((file, args, options, callback) => {
+    if (file === 'powershell.exe' && args.at(-1)?.includes('ShowDialog')) {
+      assert.equal(options.windowsHide, false)
+      return callback(Object.assign(new Error('dialog unavailable'), { code: 'EACCES' }))
+    }
+    return original(file, args, options, callback)
+  })
+  await assert.rejects(launchClient(9444, 'win32', env), { code: 'BRIDGE_RESTART_REQUIRED' })
+  assert.equal(running, true)
+  assert.equal(quits, 0)
+  expect(native.spawn).not.toHaveBeenCalled()
+  expect(native.existsSync).not.toHaveBeenCalled()
 })
 
 test('failed process discovery does not assume the app is stopped or spawn another instance', async () => {
@@ -549,9 +635,10 @@ test('concurrent sessions discovering a newly opened client still share one star
   assert.equal(await ensureBridge(9556, { launch: async () => false }), false)
   running = true
   const probes: Array<() => void> = []
+  const processProbe = process.platform === 'win32' ? 'tasklist' : 'pgrep'
   const original = native.execFile.getMockImplementation()!
   native.execFile.mockImplementation((file, args, options, callback) => {
-    if (file === 'pgrep' && probes.length < 2) probes.push(() => original(file, args, options, callback))
+    if (file === processProbe && probes.length < 2) probes.push(() => original(file, args, options, callback))
     else original(file, args, options, callback)
   })
   let finish!: (ready: boolean) => void
