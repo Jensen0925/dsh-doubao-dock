@@ -11,8 +11,8 @@ const env = { DOUBAO_DOCK_CLIENT_PATH: '/fixture/Doubao' }
 const restart = '退出并重启（带调试端口）'
 const manual = '我自己手动退出'
 let running: boolean, runningName: string, portOpen: boolean, quits: number, forceQuits: number, promptResult: string, quitWorks: boolean
-let workWindowHandles: unknown
-let workWindowHandlesAtForce: number[] | undefined
+let clientWindowHandles: unknown
+let clientWindowHandlesAtForce: number[] | undefined
 let onPrompt: (() => void) | undefined
 let targetWaits: number
 let fetcher: ReturnType<typeof vi.fn>
@@ -20,8 +20,8 @@ beforeEach(() => {
   vi.resetAllMocks()
   forgetBridgeAttempts()
   running = false; runningName = 'Doubao'; portOpen = false; quits = 0; forceQuits = 0; promptResult = manual; quitWorks = true; targetWaits = 0; onPrompt = undefined
-  workWindowHandles = [0, 0]
-  workWindowHandlesAtForce = undefined
+  clientWindowHandles = [0, 0]
+  clientWindowHandlesAtForce = undefined
   native.existsSync.mockReturnValue(true)
   native.delay.mockImplementation(async (_ms, _value, options) => { options?.signal?.throwIfAborted() })
   native.spawn.mockImplementation(() => { portOpen = true; return Object.assign(new EventEmitter(), { unref: vi.fn() }) })
@@ -33,11 +33,14 @@ beforeEach(() => {
     if (file === 'powershell.exe' && args.at(-1)?.includes('ShowDialog')) { onPrompt?.(); return callback(null, promptResult === restart ? 'restart' : '') }
     if ((file === 'osascript' && args[1]?.includes('to quit')) || file === 'pkill' || (file === 'powershell.exe' && args.at(-1)?.includes('CloseMainWindow'))) { quits++; if (quitWorks) running = false; return callback(null, '') }
     if (file === 'powershell.exe' && args.at(-1)?.includes('ConvertTo-Json')) {
-      if (workWindowHandles instanceof Error) return callback(workWindowHandles)
-      return callback(null, JSON.stringify(running && runningName === 'DoubaoWork' ? workWindowHandles : []))
+      if (clientWindowHandles instanceof Error) return callback(clientWindowHandles)
+      const names = args.at(-1)?.match(/Get-Process -Name ([A-Za-z,]+)/)?.[1].split(',') ?? []
+      return callback(null, JSON.stringify(running && names.includes(runningName) ? clientWindowHandles : []))
     }
     if (file === 'powershell.exe' && args.at(-1)?.includes('Stop-Process -Force')) {
-      if (args.at(-1)?.includes('MainWindowHandle') && workWindowHandlesAtForce?.some(handle => handle !== 0)) return callback(null, '')
+      const names = args.at(-1)?.match(/Get-Process -Name ([A-Za-z,]+)/)?.[1].split(',') ?? []
+      if (!running || !names.includes(runningName)) return callback(null, '')
+      if (args.at(-1)?.includes('MainWindowHandle') && clientWindowHandlesAtForce?.some(handle => handle !== 0)) return callback(null, '')
       forceQuits++; running = false; return callback(null, 'stopped')
     }
     return callback(Object.assign(new Error('missing command'), { code: 'ENOENT' }), '')
@@ -145,6 +148,25 @@ test('an open debugging port is reused before executable discovery or process pr
   assert.equal(fetcher.mock.calls[0]?.[0], 'http://127.0.0.1:9444/json/version')
   assert.equal(fetcher.mock.calls.filter(([url]) => url.endsWith('/json/list')).length, 3)
   expect(native.existsSync).not.toHaveBeenCalled()
+  expect(native.execFile).not.toHaveBeenCalled()
+  expect(native.spawn).not.toHaveBeenCalled()
+})
+
+test.each([true, false])('a target loading during the last startup wait is observed (existing port: %s)', async existingPort => {
+  portOpen = existingPort; targetWaits = 30
+  assert.equal(await launchClient(9444, 'darwin', env), true)
+  assert.equal(fetcher.mock.calls.filter(([url]) => url.endsWith('/json/list')).length, 31)
+  assert.equal(native.delay.mock.calls.length, 30)
+  assert.equal(native.spawn.mock.calls.length, existingPort ? 0 : 1)
+})
+
+test('cancellation as the final startup wait completes prevents a late ready result', async () => {
+  portOpen = true; targetWaits = 30
+  const controller = new AbortController()
+  let waits = 0
+  native.delay.mockImplementation(async () => { if (++waits === 30) controller.abort() })
+  await assert.rejects(launchClient(9444, 'darwin', env, { signal: controller.signal }), { name: 'AbortError' })
+  assert.equal(fetcher.mock.calls.filter(([url]) => url.endsWith('/json/list')).length, 30)
   expect(native.execFile).not.toHaveBeenCalled()
   expect(native.spawn).not.toHaveBeenCalled()
 })
@@ -433,8 +455,8 @@ test('Windows restart asks all client processes to close gracefully', async () =
   assert.equal(commands().some(command => command.includes('taskkill')), false)
 })
 
-test('an authorized DoubaoWork restart force-stops remaining headless processes after the grace period', async () => {
-  running = true; runningName = 'DoubaoWork'; quitWorks = false
+test.each(['DoubaoWork', 'Doubao'])('an authorized %s restart cleans up headless remnants after the grace period (#36)', async name => {
+  running = true; runningName = name; quitWorks = false
   assert.equal(await launchClient(9444, 'win32', env, { autoRestartRunning: true }), true)
   assert.equal(quits, 1)
   assert.equal(forceQuits, 1)
@@ -442,18 +464,18 @@ test('an authorized DoubaoWork restart force-stops remaining headless processes 
   const forced = native.execFile.mock.calls.find(([file, args]) => file === 'powershell.exe' && (args.at(-1) as string).includes('Stop-Process -Force'))
   assert.ok(graceful)
   assert.ok(forced)
-  assert.match(forced![1].at(-1) as string, /-Name DoubaoWork/)
+  assert.match(forced![1].at(-1) as string, /-Name DoubaoWork,Doubao\b/)
 })
 
-test.each([
+test.each(['DoubaoWork', 'Doubao'].flatMap(name => [
   { label: 'a main window', handles: [12345] },
   { label: 'a main window alongside headless renderer processes', handles: [0, 12345, 0] },
   { label: 'a failed window query', handles: new Error('window query failed') },
   { label: 'an unknown window handle', handles: [0, null] },
   { label: 'a malformed query result', handles: {} },
   { label: 'no confirmed remaining processes', handles: [] },
-])('an authorized DoubaoWork restart preserves the process group with $label', async ({ handles }) => {
-  running = true; runningName = 'DoubaoWork'; quitWorks = false; workWindowHandles = handles
+].map(fixture => ({ ...fixture, name }))))('an authorized $name restart preserves the process group with $label', async ({ handles, name }) => {
+  running = true; runningName = name; quitWorks = false; clientWindowHandles = handles
   await assert.rejects(launchClient(9444, 'win32', env, { autoRestartRunning: true }), { code: 'BRIDGE_QUIT_FAILED' })
   assert.equal(quits, 1)
   assert.equal(forceQuits, 0)
@@ -473,9 +495,9 @@ test('a failed Windows window query with partial stdout never authorizes cleanup
   expect(native.spawn).not.toHaveBeenCalled()
 })
 
-test('a DoubaoWork window appearing before cleanup preserves its whole process group', async () => {
-  running = true; runningName = 'DoubaoWork'; quitWorks = false
-  workWindowHandlesAtForce = [0, 12345, 0]
+test.each(['DoubaoWork', 'Doubao'])('a %s window appearing before cleanup preserves its whole process group', async name => {
+  running = true; runningName = name; quitWorks = false
+  clientWindowHandlesAtForce = [0, 12345, 0]
   await assert.rejects(launchClient(9444, 'win32', env, { autoRestartRunning: true }), { code: 'BRIDGE_QUIT_FAILED' })
   assert.equal(forceQuits, 0)
   assert.equal(running, true)
@@ -483,22 +505,29 @@ test('a DoubaoWork window appearing before cleanup preserves its whole process g
 })
 
 // Execute the production window checks in PowerShell, replacing process data
-// and termination only. No real client process is queried or stopped.
+// and termination only. The fixture honors process names so a window belonging
+// to either product protects the combined group. No real client is touched.
+const processFixture = (name: string, handles: number[]) => handles.map(handle => ({ name, handle }))
 test.skipIf(process.platform !== 'win32').each([
-  { label: 'headless remnants', initial: [0, 0], final: [0, 0], restarted: true },
-  { label: 'one headless remnant', initial: [0], final: [0], restarted: true },
-  { label: 'a window with renderer children', initial: [0, 12345, 0], final: [0, 12345, 0], restarted: false },
-  { label: 'a window appearing before cleanup', initial: [0], final: [0, 12345], restarted: false },
-  { label: 'a failed refresh before cleanup', initial: [0], final: null, restarted: false },
-])('Windows PowerShell protects DoubaoWork with $label', async ({ initial, final, restarted }) => {
+  ...['DoubaoWork', 'Doubao'].flatMap(name => [
+    { label: `${name} headless remnants`, initial: processFixture(name, [0, 0]), final: processFixture(name, [0, 0]), restarted: true },
+    { label: `${name} window with renderer children`, initial: processFixture(name, [0, 12345, 0]), final: processFixture(name, [0, 12345, 0]), restarted: false },
+  ]),
+  { label: 'one legacy headless remnant', initial: processFixture('Doubao', [0]), final: processFixture('Doubao', [0]), restarted: true },
+  { label: 'both products headless', initial: [...processFixture('DoubaoWork', [0]), ...processFixture('Doubao', [0])], final: [...processFixture('DoubaoWork', [0]), ...processFixture('Doubao', [0])], restarted: true },
+  { label: 'a legacy window protecting Work remnants', initial: [...processFixture('DoubaoWork', [0]), ...processFixture('Doubao', [12345])], final: [...processFixture('DoubaoWork', [0]), ...processFixture('Doubao', [12345])], restarted: false },
+  { label: 'a Work window protecting legacy remnants', initial: [...processFixture('DoubaoWork', [12345]), ...processFixture('Doubao', [0])], final: [...processFixture('DoubaoWork', [12345]), ...processFixture('Doubao', [0])], restarted: false },
+  { label: 'a legacy window appearing before cleanup', initial: processFixture('DoubaoWork', [0]), final: [...processFixture('DoubaoWork', [0]), ...processFixture('Doubao', [12345])], restarted: false },
+  { label: 'a failed refresh before cleanup', initial: processFixture('Doubao', [0]), final: null, restarted: false },
+])('Windows PowerShell handles $label', async ({ initial, final, restarted }) => {
   const { execFile: realExecFile } = await vi.importActual<typeof import('node:child_process')>('node:child_process')
   const original = native.execFile.getMockImplementation()!
-  running = true; runningName = 'DoubaoWork'; quitWorks = false
+  running = true; quitWorks = false
   native.execFile.mockImplementation((file, args, options, callback) => {
     const command: string = args.at(-1) ?? ''
     if (file !== 'powershell.exe' || (!command.includes('ConvertTo-Json') && !command.includes('Stop-Process -Force'))) return original(file, args, options, callback)
-    const handles = command.includes('ConvertTo-Json') ? initial : final
-    const processData = (handles ?? [0]).map(handle => `$p = [PSCustomObject]@{MainWindowHandle=[IntPtr]${handle}}; Add-Member -InputObject $p -MemberType ScriptMethod -Name Refresh -Value {${handles === null ? "throw 'refresh failed'" : ''}}; $p`).join('; ')
+    const processes = command.includes('ConvertTo-Json') ? initial : final
+    const processData = (processes ?? processFixture('Doubao', [0])).map(({ name, handle }) => `if ($Name -contains '${name}') { $p = [PSCustomObject]@{ProcessName='${name}';MainWindowHandle=[IntPtr]${handle}}; Add-Member -InputObject $p -MemberType ScriptMethod -Name Refresh -Value {${processes === null ? "throw 'refresh failed'" : ''}}; $p }`).join('; ')
     const fixture = `function Get-Process { [CmdletBinding()] param([string[]]$Name) ${processData} }; function Stop-Process { [CmdletBinding()] param([Parameter(ValueFromPipeline=$true)]$InputObject,[switch]$Force) process {} }; `
     return realExecFile(file, [...args.slice(0, -1), fixture + command], options, (error, stdout, stderr) => {
       if (command.includes('Stop-Process -Force') && String(stdout).trim() === 'stopped') { forceQuits++; running = false }
@@ -512,10 +541,67 @@ test.skipIf(process.platform !== 'win32').each([
   assert.equal(native.spawn.mock.calls.length, restarted ? 1 : 0)
 }, 20_000)
 
-test('the legacy Doubao client is never force-stopped after a failed graceful quit', async () => {
-  running = true; runningName = 'Doubao'; quitWorks = false
+test.each(['DoubaoWork', 'Doubao'])('choosing manual exit leaves %s headless remnants untouched', async name => {
+  running = true; runningName = name; quitWorks = false
+  await assert.rejects(launchClient(9444, 'win32', env), { code: 'BRIDGE_RESTART_REQUIRED' })
+  assert.equal(quits, 0)
+  assert.equal(forceQuits, 0)
+  assert.equal(running, true)
+  expect(native.spawn).not.toHaveBeenCalled()
+})
+
+test.each(['darwin', 'win32'] as const)('an exit during the last graceful wait on %s is observed before reporting failure', async platform => {
+  running = true; quitWorks = false
+  let waits = 0
+  native.delay.mockImplementation(async () => { if (++waits === 25) running = false })
+  assert.equal(await launchClient(9444, platform, env, { autoRestartRunning: true }), true)
+  assert.equal(forceQuits, 0)
+  expect(native.spawn).toHaveBeenCalledTimes(1)
+})
+
+test.each(['window query', 'cleanup recheck'])('a client exiting during the final %s launches without a false quit failure', async stage => {
+  running = true; quitWorks = false
+  const original = native.execFile.getMockImplementation()!
+  native.execFile.mockImplementation((file, args, options, callback) => {
+    const command: string = args.at(-1) ?? ''
+    if (file === 'powershell.exe' && command.includes(stage === 'window query' ? 'ConvertTo-Json' : 'Stop-Process -Force')) {
+      running = false
+      return callback(null, stage === 'window query' ? '[]' : '')
+    }
+    return original(file, args, options, callback)
+  })
+  assert.equal(await launchClient(9444, 'win32', env, { autoRestartRunning: true }), true)
+  assert.equal(forceQuits, 0)
+  expect(native.spawn).toHaveBeenCalledTimes(1)
+})
+
+test('a failed cleanup with partial stdout stops instead of launching another client', async () => {
+  running = true; quitWorks = false
+  const original = native.execFile.getMockImplementation()!
+  native.execFile.mockImplementation((file, args, options, callback) => {
+    if (file === 'powershell.exe' && args.at(-1)?.includes('Stop-Process -Force')) return callback(Object.assign(new Error('access denied'), { code: 1 }), 'stopped')
+    return original(file, args, options, callback)
+  })
   await assert.rejects(launchClient(9444, 'win32', env, { autoRestartRunning: true }), { code: 'BRIDGE_QUIT_FAILED' })
   assert.equal(forceQuits, 0)
+  assert.equal(running, true)
+  expect(native.spawn).not.toHaveBeenCalled()
+})
+
+test('cancellation after the window query prevents cleanup and relaunch', async () => {
+  running = true; quitWorks = false
+  const controller = new AbortController()
+  const original = native.execFile.getMockImplementation()!
+  native.execFile.mockImplementation((file, args, options, callback) => {
+    if (file === 'powershell.exe' && args.at(-1)?.includes('ConvertTo-Json')) {
+      controller.abort()
+      return callback(null, '[0]')
+    }
+    return original(file, args, options, callback)
+  })
+  await assert.rejects(launchClient(9444, 'win32', env, { autoRestartRunning: true, signal: controller.signal }), { name: 'AbortError' })
+  assert.equal(forceQuits, 0)
+  assert.equal(running, true)
   expect(native.spawn).not.toHaveBeenCalled()
 })
 

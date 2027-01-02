@@ -175,6 +175,30 @@ test('cancelling startup while waiting for its CDP port cleans the owned resourc
   assert.equal(sockets.length, 0)
 })
 
+test('a check-in port file written during the final startup wait is observed', async () => {
+  vi.useFakeTimers()
+  vi.setSystemTime(0)
+  native.readFileSync.mockImplementation(() => {
+    if (Date.now() < 20_000) throw new Error('fixture port not ready')
+    return '49223\n/devtools/browser/fixture-checkin-browser\n'
+  })
+  const result = launchCheckinBrowser({ directory, signal: new AbortController().signal })
+    .then(browser => ({ browser, error: undefined }), error => ({ browser: undefined, error }))
+  let browser: Awaited<ReturnType<typeof launchCheckinBrowser>> | undefined
+  try {
+    await vi.advanceTimersByTimeAsync(20_000)
+    const outcome = await result
+    browser = outcome.browser
+    assert.ifError(outcome.error)
+    assert.ok(browser)
+    assert.equal(browser.isClosed(), false)
+    assert.equal(calls.some(frame => frame.method === 'Target.attachToTarget'), true)
+  } finally {
+    try { await browser?.close() } finally { vi.useRealTimers() }
+  }
+  expectOwnedCleanup()
+})
+
 test('a launcher exit keeps the handed-off browser on Windows but fails startup elsewhere', async () => {
   native.readFileSync.mockImplementationOnce(() => { throw new Error('DevToolsActivePort not written yet') })
   native.readFileSync.mockReturnValue('49223\n/devtools/browser/fixture-checkin-browser\n')

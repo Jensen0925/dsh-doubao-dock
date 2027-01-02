@@ -12,25 +12,42 @@ vi.setConfig({ testTimeout: 40_000 })
 const script = resolve('scripts/doubao-bridge.sh')
 
 /** Every process/UI command is a fixture; these tests never touch the real client. */
-function launchFixture(options: { running?: boolean; portOpen?: boolean; choice?: string; autoRestart?: string; refuseQuit?: boolean; missingClient?: boolean; platform?: string; dialogMissing?: boolean; mode?: string; port?: string; processQueryError?: 'initial' | 'after-prompt'; zenityExit?: number } = {}) {
+function launchFixture(options: { running?: boolean; portOpen?: boolean; choice?: string; autoRestart?: string; refuseQuit?: boolean; missingClient?: boolean; platform?: string; dialogMissing?: boolean; mode?: string; port?: string; processQueryError?: 'initial' | 'after-prompt'; zenityExit?: number; portOpens?: 'during-quit' | 'last-readiness-wait'; reopenAfterQuit?: boolean } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'doubao-launcher-'))
   const bin = join(root, 'bin')
   mkdirSync(bin)
   const stub = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o700 })
   stub('uname', 'echo "${FIXTURE_PLATFORM:-Darwin}"')
   stub('curl', 'printf "curl %s\\n" "$*" >> "$FIXTURE_ROOT/calls"\n[ -f "$FIXTURE_ROOT/port-open" ]')
-  stub('pgrep', 'if [ "${FIXTURE_QUERY_ERROR:-}" = initial ] || [ -f "$FIXTURE_ROOT/query-error" ]; then exit 2; fi\n[ -f "$FIXTURE_ROOT/running" ]')
+  stub('pgrep', [
+    'if [ "${FIXTURE_QUERY_ERROR:-}" = initial ] || [ -f "$FIXTURE_ROOT/query-error" ]; then exit 2; fi',
+    'if [ "${FIXTURE_REOPEN_AFTER_QUIT:-0}" = 1 ] && [ "$2" = Doubao ] && [ -f "$FIXTURE_ROOT/quit-requested" ]; then',
+    '  count=0; if [ -f "$FIXTURE_ROOT/exit-probes" ]; then read -r count < "$FIXTURE_ROOT/exit-probes"; fi',
+    '  count=$((count + 1)); printf "%s\\n" "$count" > "$FIXTURE_ROOT/exit-probes"',
+    // stop_client probes twice after the quit command; reopen only after it
+    // has confirmed exit, when the caller must avoid a second launch.
+    '  if [ "$count" -ge 3 ]; then : > "$FIXTURE_ROOT/running"; fi',
+    'fi',
+    '[ -f "$FIXTURE_ROOT/running" ]',
+  ].join('\n'))
   // Let the asynchronous nohup fixture run before the next readiness probe.
-  stub('sleep', '/bin/sleep 0.01')
+  stub('sleep', [
+    'if [ "${FIXTURE_PORT_OPENS:-}" = last-readiness-wait ]; then',
+    '  count=0; if [ -f "$FIXTURE_ROOT/waits" ]; then read -r count < "$FIXTURE_ROOT/waits"; fi',
+    '  count=$((count + 1)); printf "%s\\n" "$count" > "$FIXTURE_ROOT/waits"',
+    '  if [ "$count" -eq 60 ]; then : > "$FIXTURE_ROOT/port-open"; fi',
+    'fi',
+    '/bin/sleep 0.01',
+  ].join('\n'))
   stub('pkill', 'printf "pkill %s\\n" "$*" >> "$FIXTURE_ROOT/calls"\n[ "${FIXTURE_REFUSE_QUIT:-0}" = 1 ] || /bin/rm -f "$FIXTURE_ROOT/running"')
   if (!options.dialogMissing) stub('osascript', [
     'case "$*" in',
     '*\'display dialog\'*) printf \'prompt %s\\n\' "$*" >> "$FIXTURE_ROOT/calls"; if [ "${FIXTURE_QUERY_ERROR:-}" = after-prompt ]; then : > "$FIXTURE_ROOT/query-error"; fi; printf \'%s\\n\' "${FIXTURE_CHOICE:-我自己手动退出}" ;;',
-    '*) echo quit >> "$FIXTURE_ROOT/calls"; [ "${FIXTURE_REFUSE_QUIT:-0}" = 1 ] || /bin/rm -f "$FIXTURE_ROOT/running" ;;',
+    '*) echo quit >> "$FIXTURE_ROOT/calls"; : > "$FIXTURE_ROOT/quit-requested"; [ "${FIXTURE_REFUSE_QUIT:-0}" = 1 ] || /bin/rm -f "$FIXTURE_ROOT/running"; if [ "${FIXTURE_PORT_OPENS:-}" = during-quit ]; then : > "$FIXTURE_ROOT/port-open"; fi ;;',
     'esac',
   ].join('\n'))
   if (options.zenityExit !== undefined) stub('zenity', 'printf "prompt %s\\n" "$*" >> "$FIXTURE_ROOT/calls"\nexit "${FIXTURE_ZENITY_EXIT:-1}"')
-  stub('Doubao', 'printf "launch %s\\n" "$*" >> "$FIXTURE_ROOT/calls"\n: > "$FIXTURE_ROOT/port-open"')
+  stub('Doubao', 'printf "launch %s\\n" "$*" >> "$FIXTURE_ROOT/calls"\nif [ "${FIXTURE_PORT_OPENS:-}" != last-readiness-wait ]; then : > "$FIXTURE_ROOT/port-open"; fi')
   stub('nohup', 'printf "nohup %s\\n" "$*" >> "$FIXTURE_ROOT/calls"\nexec "$@" 2>> "$FIXTURE_ROOT/calls"')
   if (options.running) writeFileSync(join(root, 'running'), '')
   if (options.portOpen) writeFileSync(join(root, 'port-open'), '')
@@ -45,6 +62,8 @@ function launchFixture(options: { running?: boolean; portOpen?: boolean; choice?
         FIXTURE_REFUSE_QUIT: options.refuseQuit ? '1' : '0',
         FIXTURE_QUERY_ERROR: options.processQueryError ?? '',
         FIXTURE_ZENITY_EXIT: String(options.zenityExit ?? 1),
+        FIXTURE_PORT_OPENS: options.portOpens ?? '',
+        FIXTURE_REOPEN_AFTER_QUIT: options.reopenAfterQuit ? '1' : '0',
         DOUBAO_DOCK_CLIENT_PATH: options.missingClient ? join(root, 'missing-client') : join(bin, 'Doubao'),
         DOUBAO_DOCK_BRIDGE_RESTART: options.autoRestart ?? '',
         DOUBAO_DOCK_BRIDGE_PORT: options.port ?? '9333',
@@ -71,6 +90,13 @@ test('a stopped client starts with a loopback debugging port without showing a d
   assert.match(result.calls, /launch --remote-debugging-address=127\.0\.0\.1 --remote-debugging-port=9333/)
   assert.doesNotMatch(result.calls, /--remote-allow-origins/)
   assert.doesNotMatch(result.calls, /prompt|quit|pkill/)
+})
+
+test('an endpoint opened during the final readiness wait is reported as ready', () => {
+  const result = launchFixture({ portOpens: 'last-readiness-wait' })
+  assert.equal(result.status, 0, result.stderr + result.calls)
+  assert.match(result.stdout, /Doubao started with DevTools port 9333/)
+  assert.doesNotMatch(result.stderr, /did not open/)
 })
 
 test('both launch modes ask before restarting and the manual choice leaves the running client alone', () => {
@@ -109,6 +135,22 @@ test('explicit restart confirmation requests a normal quit before launching agai
   assert.ok(result.calls.indexOf('prompt') < result.calls.indexOf('\nquit'))
   assert.ok(result.calls.indexOf('\nquit') < result.calls.indexOf('\nlaunch'))
   assert.doesNotMatch(result.calls, /pkill/)
+})
+
+test('a bridge opened during graceful exit is reused without another launch', () => {
+  const result = launchFixture({ running: true, autoRestart: '1', portOpens: 'during-quit' })
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, /already open; reusing/)
+  assert.match(result.calls, /\nquit/)
+  assert.doesNotMatch(result.calls, /nohup|launch/)
+})
+
+test('a client reopened after the exit check is preserved for a new user action', () => {
+  const result = launchFixture({ running: true, autoRestart: '1', reopenAfterQuit: true })
+  assert.equal(result.status, 1, result.stderr + result.calls)
+  assert.match(result.stderr, /退出检查后重新运行，已停止启动/)
+  assert.equal(result.calls.match(/\nquit/g)?.length, 1)
+  assert.doesNotMatch(result.calls, /nohup|launch/)
 })
 
 test('only the explicit restart setting skips confirmation', () => {

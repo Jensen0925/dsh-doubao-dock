@@ -133,6 +133,17 @@ if client_running; then
   if client_running; then stop_client || exit 1; fi
 fi
 
+# Another session may have finished preparing the bridge while we waited for
+# exit. Reuse it, or preserve a newly opened client for the next user action.
+if port_open; then
+  echo "Doubao DevTools port $PORT is already open; reusing it."
+  exit 0
+fi
+if client_running; then
+  echo '检测到豆包在退出检查后重新运行，已停止启动。请确认客户端状态后重新运行此脚本。' >&2
+  exit 1
+fi
+
 nohup "$APP" --remote-debugging-address=127.0.0.1 --remote-debugging-port="$PORT" \
   >/dev/null 2>&1 &
 
@@ -145,6 +156,12 @@ while [ "$i" -lt 60 ]; do
   sleep 0.2
   i=$((i + 1))
 done
+
+# The endpoint can become ready during the last wait as well.
+if port_open; then
+  echo "Doubao started with DevTools port $PORT."
+  exit 0
+fi
 
 echo "Doubao did not open DevTools port $PORT." >&2
 exit 1

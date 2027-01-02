@@ -482,29 +482,34 @@ async function stopExistingClient(platform: NodeJS.Platform, signal?: AbortSigna
     if (!await clientRunning(platform, signal)) return
     await delay(200, undefined, { signal })
   }
-  // Only clean up a confirmed headless DoubaoWork group after the authorized
+  // Only clean up a confirmed headless client group after the authorized
   // graceful restart fails. A visible main process protects its renderer
-  // children too; killing only the headless children can still lose user work.
+  // children too, across both executable names; killing only the headless
+  // children can still lose user work.
   if (platform === 'win32') {
-    let workForceRequested = false
+    let clientForceRequested = false
     try {
-      const { stdout } = await runWindowsDiscovery("$ErrorActionPreference = 'Stop'; $processes = @(Get-Process -Name DoubaoWork -ErrorAction SilentlyContinue); $handles = @(foreach($p in $processes){$p.Refresh(); $p.MainWindowHandle.ToInt64()}); ConvertTo-Json -InputObject $handles -Compress", signal)
+      const { stdout } = await runWindowsDiscovery("$ErrorActionPreference = 'Stop'; $processes = @(Get-Process -Name DoubaoWork,Doubao -ErrorAction SilentlyContinue); $handles = @(foreach($p in $processes){$p.Refresh(); $p.MainWindowHandle.ToInt64()}); ConvertTo-Json -InputObject $handles -Compress", signal)
       const handles: unknown = JSON.parse(stdout)
       if (Array.isArray(handles) && handles.length > 0 && handles.every(handle => handle === 0)) {
         // Recheck the whole group in the command that terminates it, then use
         // those exact process objects rather than reselecting by name.
-        const result = await runWindowsDiscovery("$ErrorActionPreference = 'Stop'; $processes = @(Get-Process -Name DoubaoWork -ErrorAction SilentlyContinue); foreach($p in $processes){$p.Refresh(); if($p.MainWindowHandle -ne [IntPtr]::Zero){return}}; if($processes.Count -gt 0){$processes | Stop-Process -Force -ErrorAction Stop; Write-Output 'stopped'}", signal)
-        workForceRequested = result.stdout.trim() === 'stopped'
+        const result = await runWindowsDiscovery("$ErrorActionPreference = 'Stop'; $processes = @(Get-Process -Name DoubaoWork,Doubao -ErrorAction SilentlyContinue); foreach($p in $processes){$p.Refresh(); if($p.MainWindowHandle -ne [IntPtr]::Zero){return}}; if($processes.Count -gt 0){$processes | Stop-Process -Force -ErrorAction Stop; Write-Output 'stopped'}", signal)
+        clientForceRequested = result.stdout.trim() === 'stopped'
       }
     } catch { signal?.throwIfAborted() }
-    if (workForceRequested) {
+    if (clientForceRequested) {
       for (let index = 0; index < 25; index++) {
         if (!await clientRunning(platform, signal)) return
         await delay(200, undefined, { signal })
       }
     }
   }
-  throw new BridgeStartupError('豆包客户端尚未退出，已停止重启。请先保存内容并手动退出客户端，再重新发起会话。', 'BRIDGE_QUIT_FAILED')
+  // Manual exit can finish during the last wait or either cleanup query.
+  if (!await clientRunning(platform, signal)) return
+  throw new BridgeStartupError(platform === 'win32'
+    ? '豆包客户端尚未退出，已停止重启。请先保存内容，再从系统托盘菜单完全退出豆包；若仍报错，请检查任务管理器中的 Doubao.exe / DoubaoWork.exe 残留进程及进程查询权限后重试。'
+    : '豆包客户端尚未退出，已停止重启。请先保存内容并手动退出客户端，再重新发起会话。', 'BRIDGE_QUIT_FAILED')
 }
 
 async function waitForClient(port: number, tries: number, signal?: AbortSignal): Promise<boolean> {
@@ -513,7 +518,8 @@ async function waitForClient(port: number, tries: number, signal?: AbortSignal):
     if (await bridgeAvailable(port, signal)) return true
     await delay(400, undefined, { signal })
   }
-  return false
+  // The chat target may finish loading during the final wait.
+  return bridgeAvailable(port, signal)
 }
 
 /** Probe before discovery or process changes, and ask before restarting by default. */

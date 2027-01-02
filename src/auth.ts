@@ -502,22 +502,22 @@ export async function launchLoginBrowser(options: LoginBrowserLaunchOptions): Pr
   options.signal.throwIfAborted()
   mkdirSync(options.directory, { recursive: true, mode: 0o700 })
   const profile = mkdtempSync(join(options.directory, 'login-browser-'))
-  const child = spawn(executable, [...(options.headless ? ['--headless=new', '--window-size=1280,900'] : []), '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-sync', '--new-window', 'about:blank'], { stdio: 'ignore', windowsHide: options.headless === true, detached: false, shell: false })
+  let child: ChildProcess | undefined
   // On Windows, Edge/Chrome can hand off to a new process and let the launcher exit
   // with code 0 while the browser owning --user-data-dir is still starting. A launcher
   // exit alone therefore does not mean the browser failed there; other platforms have
   // no hand-off, so an exit still fails startup immediately.
   let spawnFailed = false
   let exited = false
-  child.once('exit', () => { exited = true })
-  child.once('error', () => { spawnFailed = true })
   let cdp: CdpConnection | undefined
   let closing: Promise<void> | undefined
   const close = (): Promise<void> => closing ??= (async () => {
     await cdp?.call('Browser.close').catch(() => {})
     cdp?.close()
-    await terminateBrowser(child)
-    await terminateProfileBrowser(profile)
+    if (child) {
+      await terminateBrowser(child)
+      await terminateProfileBrowser(profile)
+    }
     for (let attempt = 0; attempt < 10; attempt++) {
       try { rmSync(profile, { recursive: true, force: true }); break } catch { await delay(200) }
     }
@@ -525,14 +525,18 @@ export async function launchLoginBrowser(options: LoginBrowserLaunchOptions): Pr
   const abort = () => { void close().catch(() => {}) }
   options.signal.addEventListener('abort', abort, { once: true })
   try {
+    child = spawn(executable, [...(options.headless ? ['--headless=new', '--window-size=1280,900'] : []), '--remote-debugging-address=127.0.0.1', '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-sync', '--new-window', 'about:blank'], { stdio: 'ignore', windowsHide: options.headless === true, detached: false, shell: false })
+    child.once('exit', () => { exited = true })
+    child.once('error', () => { spawnFailed = true })
     let wsUrl: string | undefined
     const deadline = Date.now() + 20_000
-    while (Date.now() < deadline && !spawnFailed && !(exited && process.platform !== 'win32')) {
+    while (!spawnFailed && !(exited && process.platform !== 'win32')) {
       options.signal.throwIfAborted()
       try {
         const [port, path] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').trim().split(/\r?\n/)
         if (/^[0-9]+$/.test(port ?? '') && Number(port) > 0 && Number(port) < 65536 && /^\/devtools\/browser\/[a-zA-Z0-9-]+$/.test(path ?? '')) { wsUrl = `ws://127.0.0.1:${port}${path}`; break }
       } catch { /* The newly launched browser has not written its own port yet. */ }
+      if (Date.now() >= deadline) break
       await delay(100, undefined, { signal: options.signal })
     }
     if (!wsUrl) throw new AuthError('独立登录浏览器未能启动，请关闭登录窗口后重试。', 'BROWSER_START_FAILED')

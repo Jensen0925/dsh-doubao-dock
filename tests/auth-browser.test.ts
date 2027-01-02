@@ -446,6 +446,35 @@ test('a spawn error still fails startup as BROWSER_START_FAILED instead of waiti
   expect(native.rmSync).toHaveBeenCalledWith(profile, { recursive: true, force: true })
 })
 
+test('login accepts a valid CDP port written during its final startup wait', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+  const startedAt = Date.now()
+  native.readFileSync.mockImplementation(() => {
+    if (Date.now() - startedAt < 20_000) throw new Error('DevToolsActivePort is not ready')
+    return '49222\n/devtools/browser/fixture-browser\n'
+  })
+  const pending = launchLoginBrowser({ directory, signal: new AbortController().signal })
+  void pending.catch(() => {})
+  await vi.advanceTimersByTimeAsync(20_000)
+  const browser = await pending
+  try {
+    assert.equal(sockets.length, 1)
+    assert.equal(sockets[0]?.url, 'ws://127.0.0.1:49222/devtools/browser/fixture-browser')
+    expect(child.kill).not.toHaveBeenCalled()
+    expect(native.rmSync).not.toHaveBeenCalled()
+  } finally { await browser.close() }
+})
+
+test('a synchronous process launch failure removes the allocated login profile without terminating another process', async () => {
+  const failure = new Error('fixture spawn failed')
+  native.spawn.mockImplementationOnce(() => { throw failure })
+  await assert.rejects(launchLoginBrowser({ directory, signal: new AbortController().signal }), error => error === failure)
+  expect(native.rmSync).toHaveBeenCalledExactlyOnceWith(profile, { recursive: true, force: true })
+  expect(child.kill).not.toHaveBeenCalled()
+  expect(native.execFile).not.toHaveBeenCalled()
+  assert.equal(sockets.length, 0)
+})
+
 test('cancelling a launched login browser closes the browser and removes its temporary profile', async () => {
   const controller = new AbortController()
   const browser = await launchLoginBrowser({ directory, signal: controller.signal })

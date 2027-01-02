@@ -101,12 +101,14 @@ export async function launchCheckinBrowser(options: { directory: string; signal:
     child.once('error', () => { spawnFailed = true })
     let wsUrl: string | undefined
     const deadline = Date.now() + 20_000
-    while (!spawnFailed && !(exited && process.platform !== 'win32') && Date.now() < deadline) {
+    while (!spawnFailed && !(exited && process.platform !== 'win32')) {
       options.signal.throwIfAborted()
       try {
         const [port, path] = readFileSync(join(profile, 'DevToolsActivePort'), 'utf8').trim().split(/\r?\n/)
         if (/^\d+$/.test(port ?? '') && Number(port) > 0 && Number(port) < 65536 && /^\/devtools\/browser\/[a-zA-Z0-9-]+$/.test(path ?? '')) { wsUrl = `ws://127.0.0.1:${port}${path}`; break }
       } catch { /* Wait only for this newly created profile's port file. */ }
+      // Include the port file written during the final wait before failing.
+      if (Date.now() >= deadline) break
       await delay(100, undefined, { signal: options.signal })
     }
     if (!wsUrl) throw fail('BROWSER_START_FAILED', '独立签到浏览器未能启动，请检查浏览器后重试。')
