@@ -2,7 +2,7 @@
 
 记录用户可见的变化与发布流程调整。日期按北京时间记录；“准备发布”表示尚未确认 npm 与 GitHub Release 均完成，不能作为已发布证明。
 
-## 未发布
+## [0.12.2] - 2027-01-02
 
 - 补齐 Windows 旧版 `Doubao.exe` 的退出残留处理：用户授权重启后，等待正常退出，再统一检查 `Doubao.exe` 与 `DoubaoWork.exe`，仅在两种进程均无主窗口时清理残留。任一进程仍有主窗口或无法确认状态时保留整组；清理前再次复查。见 [#36 后续反馈](https://github.com/Jensen0925/dsh-doubao-dock/issues/36#issuecomment-8283802101)。
 - 修复客户端恰好在退出等待结束或残留检查期间退出时仍误报 `BRIDGE_QUIT_FAILED` 的问题；Windows 退出失败提示补充系统托盘与任务管理器排查指引。
